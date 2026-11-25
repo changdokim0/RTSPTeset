@@ -83,6 +83,7 @@
     <ClInclude Include="..\modules\archive_manager\modules\includes\*.h" />
     <ClInclude Include="..\modules\archive_manager\osal\includes\*.h" />
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc" />
+    <ClInclude Include="..\modules\blaze_logger\blaze_logger.h" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

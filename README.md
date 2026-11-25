@@ -110,3 +110,5 @@ Unit tests need no data. The archive regression tests are skipped unless these e
   `App::App()` (`app/src/app.cpp`). Put the logic in `core/` (`BlazeArchiveTester.Core`), so that it can also be unit tested.
 - **Automated test**: add a `TEST(...)` to `tests/`. If the test needs real data, read the location from an
   environment variable and `GTEST_SKIP()` when the variable is not set.
+- After adding or removing source files, run `powershell -ExecutionPolicy Bypass -File build\update_vs_filters.ps1`
+  to refresh the Solution Explorer folders (`*.vcxproj.filters`). The folder rules are at the top of that script.
