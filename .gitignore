@@ -89,3 +89,4 @@ imgui.ini
 x64/
 TesterCore/x64/
 TesterCore.Tests/x64/
+build/obj/

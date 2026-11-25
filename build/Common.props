@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Shared build settings for RTSPTester1 (app), TesterCore (lib) and TesterCore.Tests. -->
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\'))</RepoRoot>
+    <!-- All executables land next to the FFmpeg/OpenSSL runtime DLLs in <repo>\x64\<Config>. -->
+    <OutDir>$(RepoRoot)x64\$(Configuration)\</OutDir>
+    <IntDir>$(RepoRoot)build\obj\$(ProjectName)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp20</LanguageStandard>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <WarningLevel>Level3</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
+      <!-- BLAZE_LOGGER_EXPORTS: blaze_logger.h declares dllimport otherwise; here it is linked statically. -->
+      <PreprocessorDefinitions>NOMINMAX;BLAZE_LOGGER_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(RepoRoot)TesterCore\include;$(RepoRoot)RTSPTester1\archive_manager\includes;$(RepoRoot)RTSPTester1\archive_manager\modules\includes;$(RepoRoot)RTSPTester1\archive_manager\osal\includes;$(RepoRoot)RTSPTester1\logs;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(RepoRoot)lib\$(Configuration);$(RepoRoot)lib\$(Configuration)\openssl;$(RepoRoot)lib\$(Configuration)\ffmpeg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <!-- Libraries needed by anything that links TesterCore (archive_manager, FFmpeg, RTSP client). -->
+      <AdditionalDependencies>libcrypto.lib;libssl.lib;avcodec.lib;avutil.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)'=='Release'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+</Project>

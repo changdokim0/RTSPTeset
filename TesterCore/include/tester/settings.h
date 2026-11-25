@@ -1,0 +1,60 @@
+#pragma once
+// Persistent tester settings (settings.ini next to the executable).
+// Secrets are never stored here: RTSP passwords are read from an environment
+// variable whose *name* is configurable (rtsp.password_env).
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+namespace tester {
+
+struct ArchiveSettings {
+  // ReaderWorker::SetData() path, relative to each drive root.
+  std::string base_directory;
+  std::vector<std::string> drives;  // e.g. {"E:", "F:"}
+  std::string channel_id;           // session / channel UUID used for Seek
+  int profile = 1;                  // MediaProfile::EProfile (1 = primary, 2 = secondary)
+  std::string seek_time;            // last time typed in the reader panel
+  std::string last_open_dir;        // last folder used in the file dialog
+  std::string last_file;            // last archive file opened
+  uint64_t gap_threshold_ms = 1000;
+  uint64_t max_records = 2'000'000;  // safety cap when loading a whole file
+  bool hw_decode = true;
+};
+
+enum class RtspProfileMode { PrimaryOnly = 0, SecondaryOnly = 1, Both = 2 };
+
+struct RtspSettings {
+  // Template mode
+  std::string url_template = "rtsp://{ip}:{port}/{device}/{profile}";
+  std::string server_ip = "127.0.0.1";
+  int server_port = 8000;
+  std::string device_uuid;
+  bool device_id_by_index = true;  // {device} = index instead of device_uuid
+  int session_count = 1;
+  int begin_index = 0;
+  RtspProfileMode profile_mode = RtspProfileMode::PrimaryOnly;
+  // CSV mode: each line "ip,port"
+  std::string csv_path;
+  std::string csv_url_template = "rtsp://{user}:{password}@{ip}:{port}/0/profile2/media.smp";
+  // Common
+  int timeout_sec = 5;
+  std::string user = "admin";
+  std::string password_env = "RTSP_TESTER_PASSWORD";
+};
+
+struct Settings {
+  ArchiveSettings archive;
+  RtspSettings rtsp;
+
+  static std::filesystem::path DefaultPath();  // <exe dir>\settings.ini
+  bool Load(const std::filesystem::path& path);
+  bool Save(const std::filesystem::path& path) const;
+};
+
+std::vector<std::string> SplitList(const std::string& text, char sep = ',');
+std::string JoinList(const std::vector<std::string>& items, char sep = ',');
+
+}  // namespace tester

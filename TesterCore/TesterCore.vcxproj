@@ -1,0 +1,85 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <ProjectGuid>{4FA638EA-1279-4AFF-A7E7-3C6E0096B31C}</ProjectGuid>
+    <RootNamespace>TesterCore</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+    <Import Project="..\build\Common.props" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <!-- archive_manager sources are compiled unmodified; silence their known noise only here. -->
+      <DisableSpecificWarnings>4005;4018;4091;4244;4251;4267;4273;4828;4996;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <!-- Tester core -->
+    <ClInclude Include="include\tester\archive_analysis.h" />
+    <ClInclude Include="include\tester\archive_file.h" />
+    <ClInclude Include="include\tester\archive_reader_session.h" />
+    <ClInclude Include="include\tester\frame_decoder.h" />
+    <ClInclude Include="include\tester\frame_record.h" />
+    <ClInclude Include="include\tester\log_buffer.h" />
+    <ClInclude Include="include\tester\rtsp_load_test.h" />
+    <ClInclude Include="include\tester\rtsp_session_builder.h" />
+    <ClInclude Include="include\tester\settings.h" />
+    <ClInclude Include="include\tester\time_util.h" />
+    <ClInclude Include="include\tester\yuv_convert.h" />
+    <ClCompile Include="src\archive_analysis.cpp" />
+    <ClCompile Include="src\archive_file.cpp" />
+    <ClCompile Include="src\archive_reader_session.cpp" />
+    <ClCompile Include="src\archive_records.cpp" />
+    <ClCompile Include="src\frame_decoder.cpp" />
+    <ClCompile Include="src\log_buffer.cpp" />
+    <ClCompile Include="src\rtsp_load_test.cpp" />
+    <ClCompile Include="src\rtsp_session_builder.cpp" />
+    <ClCompile Include="src\settings.cpp" />
+    <ClCompile Include="src\time_util.cpp" />
+    <ClCompile Include="src\yuv_convert.cpp" />
+  </ItemGroup>
+  <ItemGroup Label="Module under test (read-only)">
+    <ClCompile Include="..\RTSPTester1\archive_manager\archive_define.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\archive_chunk_buffer.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\archive_util.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\chunk_header_pool.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\data_loader.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\file_indexer.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\file_searcher.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_object.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_stream_chunk.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_worker.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\stream_cryptor.cc" />
+    <ClCompile Include="..\RTSPTester1\logs\blaze_logger.cc" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+</Project>
