@@ -37,17 +37,24 @@ void LogPanel::Draw(AppContext& ctx) {
                                                                                               : ImGui::GetStyleColorVec4(ImGuiCol_Text);
     ImGui::TextColored(c, "%s", e.text.c_str());
   };
-  if (!filter_.IsActive() && min_level_ == 0) {
-    ImGuiListClipper clipper;
-    clipper.Begin(static_cast<int>(entries_.size()));
-    while (clipper.Step())
-      for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
-        draw_line(entries_[static_cast<size_t>(i)]);
-  } else {
-    for (const auto& e : entries_)
+  // Rebuild the filtered index only when the log or the filters change, then draw just the
+  // visible lines (the buffer holds up to 20k entries).
+  if (visible_version_ != version_ || visible_level_ != min_level_ || visible_filter_ != filter_.InputBuf) {
+    visible_.clear();
+    for (int i = 0; i < static_cast<int>(entries_.size()); ++i) {
+      const auto& e = entries_[static_cast<size_t>(i)];
       if (e.level >= min_level_ && filter_.PassFilter(e.text.c_str()))
-        draw_line(e);
+        visible_.push_back(i);
+    }
+    visible_version_ = version_;
+    visible_level_ = min_level_;
+    visible_filter_ = filter_.InputBuf;
   }
+  ImGuiListClipper clipper;
+  clipper.Begin(static_cast<int>(visible_.size()));
+  while (clipper.Step())
+    for (int i = clipper.DisplayStart; i < clipper.DisplayEnd; ++i)
+      draw_line(entries_[static_cast<size_t>(visible_[static_cast<size_t>(i)])]);
   if (auto_scroll_ && ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - 5.0f)
     ImGui::SetScrollHereY(1.0f);
   ImGui::EndChild();
