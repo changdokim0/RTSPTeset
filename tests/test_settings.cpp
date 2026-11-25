@@ -37,7 +37,7 @@ TEST(Settings, RoundTrip) {
   Settings b;
   ASSERT_TRUE(b.Load(path));
   EXPECT_EQ(b.archive.base_directory, a.archive.base_directory);
-  EXPECT_EQ(b.archive.drives, a.archive.drives);
+  EXPECT_EQ(b.archive.drives, DetectArchiveDrives());  // drives are not persisted
   EXPECT_EQ(b.archive.channel_id, a.archive.channel_id);
   EXPECT_EQ(b.archive.profile, 2);
   EXPECT_EQ(b.archive.gap_threshold_ms, 2500u);
@@ -70,14 +70,18 @@ TEST(Settings, DetectArchiveDrivesSkipsSystemAndNonFixed) {
   std::cout << "  detected: " << JoinList(drives) << "\n";
 }
 
-TEST(Settings, EmptyDrivesGetDetectedDefault) {
+TEST(Settings, DrivesAreDetectedNotPersisted) {
   auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_drives.ini";
   std::filesystem::remove(path);
-  Settings a;
-  a.archive.drives.clear();
-  ASSERT_TRUE(a.Save(path));
+  // An old settings.ini that still has a drives entry: it is ignored on load and removed on save.
+  ASSERT_TRUE(WritePrivateProfileStringW(L"archive", L"drives", L"Q:,R:", path.wstring().c_str()));
   Settings b;
-  b.Load(path);
+  ASSERT_TRUE(b.Load(path));
   EXPECT_EQ(b.archive.drives, DetectArchiveDrives());
+  b.archive.drives = {"Q:"};  // edited during the session
+  ASSERT_TRUE(b.Save(path));
+  wchar_t buf[64] = {};
+  GetPrivateProfileStringW(L"archive", L"drives", L"<none>", buf, 64, path.wstring().c_str());
+  EXPECT_STREQ(buf, L"<none>");
   std::filesystem::remove(path);
 }

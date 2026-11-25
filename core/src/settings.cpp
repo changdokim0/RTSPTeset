@@ -33,6 +33,7 @@ class IniFile {
     return WritePrivateProfileStringW(section, key, Utf8ToWide(value).c_str(), path_.c_str()) != 0;
   }
   bool SetInt(const wchar_t* section, const wchar_t* key, int64_t value) const { return Set(section, key, std::to_string(value)); }
+  void Remove(const wchar_t* section, const wchar_t* key) const { WritePrivateProfileStringW(section, key, nullptr, path_.c_str()); }
 
  private:
   std::wstring path_;
@@ -79,7 +80,6 @@ bool Settings::Load(const std::filesystem::path& path) {
   Settings d;  // defaults
 
   archive.base_directory = ini.Get(L"archive", L"base_directory", d.archive.base_directory);
-  archive.drives = SplitList(ini.Get(L"archive", L"drives", JoinList(d.archive.drives)));
   archive.channel_id = ini.Get(L"archive", L"channel_id", d.archive.channel_id);
   archive.profile = static_cast<int>(ini.GetInt(L"archive", L"profile", d.archive.profile));
   archive.seek_time = ini.Get(L"archive", L"seek_time", d.archive.seek_time);
@@ -111,7 +111,7 @@ bool Settings::Save(const std::filesystem::path& path) const {
   IniFile ini(path);
   bool ok = true;
   ok &= ini.Set(L"archive", L"base_directory", archive.base_directory);
-  ok &= ini.Set(L"archive", L"drives", JoinList(archive.drives));
+  ini.Remove(L"archive", L"drives");  // drives are detected at start-up, never persisted
   ok &= ini.Set(L"archive", L"channel_id", archive.channel_id);
   ok &= ini.SetInt(L"archive", L"profile", archive.profile);
   ok &= ini.Set(L"archive", L"seek_time", archive.seek_time);
@@ -161,8 +161,8 @@ std::vector<std::string> DetectArchiveDrives() {
 }
 
 void Settings::ApplyRuntimeDefaults() {
-  if (archive.drives.empty())
-    archive.drives = DetectArchiveDrives();
+  // Drives always come from this PC (not from settings.ini).
+  archive.drives = DetectArchiveDrives();
 }
 
 }  // namespace tester

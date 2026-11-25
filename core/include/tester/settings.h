@@ -13,7 +13,7 @@ namespace tester {
 struct ArchiveSettings {
   // ReaderWorker::SetData() path, relative to each drive root.
   std::string base_directory;
-  std::vector<std::string> drives;  // e.g. {"E:", "F:"}
+  std::vector<std::string> drives;  // e.g. {"D:", "E:"}; detected from this PC at start-up, not saved
   std::string channel_id;           // session / channel UUID used for Seek
   int profile = 1;                  // MediaProfile::EProfile (1 = primary, 2 = secondary)
   std::string seek_time;            // last time typed in the reader panel
@@ -50,7 +50,7 @@ struct Settings {
   RtspSettings rtsp;
 
   static std::filesystem::path DefaultPath();  // <exe dir>\settings.ini
-  // Loads saved values; settings that are still empty get runtime defaults (archive drives).
+  // Loads saved values, then applies runtime defaults (archive drives are always detected).
   bool Load(const std::filesystem::path& path);
   void ApplyRuntimeDefaults();
   bool Save(const std::filesystem::path& path) const;
