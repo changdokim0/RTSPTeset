@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <chrono>
 #include <string>
 
 #include "tester/time_util.h"
@@ -91,12 +92,42 @@ void App::DrawMenu(bool& quit) {
   ImGui::EndMainMenuBar();
 }
 
-void App::Frame(bool& quit) {
+namespace {
+bool SelfTestEnabled() {
   // BLAZE_TESTER_SELFTEST=peek: drive the timeline through the real UI path, write selftest.log, quit.
-  static const bool selftest = [] {
+  static const bool on = [] {
     char buf[16] = {};
     return GetEnvironmentVariableA("BLAZE_TESTER_SELFTEST", buf, sizeof(buf)) > 0 && std::string(buf) == "peek";
   }();
+  return on;
+}
+double MsBetween(std::chrono::steady_clock::time_point a, std::chrono::steady_clock::time_point b) {
+  return std::chrono::duration<double, std::milli>(b - a).count();
+}
+}  // namespace
+
+void App::BeforeNewFrame() {
+  if (SelfTestEnabled())
+    ctx_.playback.SelfTestInject();
+}
+
+void App::Frame(bool& quit) {
+  using SteadyClock = std::chrono::steady_clock;
+  const bool selftest = SelfTestEnabled();
+  static SteadyClock::time_point prev_frame{};
+  const auto frame_start = SteadyClock::now();
+  const double interval = prev_frame == SteadyClock::time_point{} ? 0.0 : MsBetween(prev_frame, frame_start);
+  prev_frame = frame_start;
+  std::string breakdown;
+  auto timed = [&](const char* name, auto&& fn) {
+    const auto t0 = SteadyClock::now();
+    fn();
+    if (selftest) {
+      char b[96];
+      snprintf(b, sizeof(b), " %s %.1f", name, MsBetween(t0, SteadyClock::now()));
+      breakdown += b;
+    }
+  };
   if (selftest && ctx_.playback.SelfTestStep(tester::WideToUtf8((ctx_.settings_path.parent_path() / L"selftest.log").wstring())))
     quit = true;
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) {
@@ -114,10 +145,12 @@ void App::Frame(bool& quit) {
 
   for (auto& p : panels_) {
     if (p->visible)
-      p->Draw(ctx_);
+      timed(p->Name(), [&] { p->Draw(ctx_); });
   }
   if (show_preview_)
-    ctx_.preview.DrawWindow(ctx_.device, ctx_.context, ctx_.settings.archive.hw_decode, &show_preview_);
+    timed("Frame Preview", [&] { ctx_.preview.DrawWindow(ctx_.device, ctx_.context, ctx_.settings.archive.hw_decode, &show_preview_); });
+  if (selftest)
+    ctx_.playback.SelfTestFrame(interval, MsBetween(frame_start, SteadyClock::now()), breakdown);
 
   if (show_about_) {
     ImGui::OpenPopup("About");

@@ -294,6 +294,9 @@ void PlaybackView::DrawTimeline() {
   ImGui::InvisibleButton("##timeline", ImVec2(std::max(width, 10.0f), height));
   const bool hovered = ImGui::IsItemHovered();
   const bool active = ImGui::IsItemActive();
+  tl_min_ = ImGui::GetItemRectMin();
+  tl_max_ = ImGui::GetItemRectMax();
+  timeline_active_ = active;
   const ImVec2 p1(p0.x + width, p0.y + height);
   ImDrawList* dl = ImGui::GetWindowDrawList();
   dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 3.0f);
@@ -315,8 +318,11 @@ void PlaybackView::DrawTimeline() {
   // The whole range is drawn as recorded (gaps are not resolved).
   dl->AddRectFilled(ImVec2(p0.x, p0.y + 3), ImVec2(p1.x, p1.y - 3), IM_COL32(60, 140, 95, 255), 2.0f);
 
-  if (shown_ms_ >= tl.begin_ms && shown_ms_ <= tl.end_ms) {
-    const float x = to_x(shown_ms_);
+  // The marker moves to the selected time at once; it snaps to the shown frame when that arrives
+  // (the nearest recording when there is no data at the selected time).
+  const uint64_t marker_ms = peek_pending_ ? peek_target_ : shown_ms_;
+  if (marker_ms >= tl.begin_ms && marker_ms <= tl.end_ms) {
+    const float x = to_x(marker_ms);
     dl->AddLine(ImVec2(x, p0.y - 2), ImVec2(x, p1.y + 2), IM_COL32(255, 255, 255, 255), 2.0f);
     dl->AddTriangleFilled(ImVec2(x - 5, p0.y - 6), ImVec2(x + 5, p0.y - 6), ImVec2(x, p0.y), IM_COL32(255, 255, 255, 255));
   }
@@ -385,7 +391,7 @@ void PlaybackView::RequestPeek(uint64_t ms) {
 }
 
 bool PlaybackView::SelfTestStep(const std::string& out_path) {
-  constexpr double kPositions[] = {0.10, 0.35, 0.50, 0.62, 0.90, 0.11, 0.51};
+  constexpr double kPositions[] = {0.10, 0.35, 0.50, 0.62};
   constexpr int kCount = static_cast<int>(sizeof(kPositions) / sizeof(kPositions[0]));
   auto waited = [&](double s) { return std::chrono::duration<double>(Clock::now() - selftest_wait_).count() > s; };
   auto finish = [&](const std::string& last) {
@@ -412,8 +418,11 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
       return false;
     }
     case 2: {
-      if (selftest_index_ >= kCount)
-        return finish("done\n");
+      if (selftest_index_ >= kCount) {
+        SelfTestStats("idle + peeks");
+        selftest_state_ = 10;
+        return false;
+      }
       const auto tl = player_->Timeline();
       const uint64_t ms = tl.begin_ms + static_cast<uint64_t>(kPositions[selftest_index_] * static_cast<double>(tl.end_ms - tl.begin_ms));
       RequestPeek(ms);
@@ -440,6 +449,104 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
       selftest_state_ = 2;
       return false;
     }
+    // ---- real mouse drag on the timeline through ImGui's input queue
+    case 10:
+      if (tl_max_.x <= tl_min_.x)
+        return finish("timeline not drawn (Frame Preview hidden?)\n");
+      inj_pos_ = true;
+      inj_pos_xy_ = ImVec2(tl_min_.x + (tl_max_.x - tl_min_.x) * 0.2f, (tl_min_.y + tl_max_.y) * 0.5f);
+      selftest_state_ = 11;
+      return false;
+    case 11:
+      inj_pos_ = true;  // keep the position (the backend may also report the real cursor)
+      inj_button_ = 1;
+      drag_mark_ = Clock::now();
+      drag_frames_ = 0;
+      selftest_state_ = 12;
+      return false;
+    case 12: {
+      ++drag_frames_;
+      inj_pos_ = true;
+      if (!timeline_active_) {
+        if (std::chrono::duration<double>(Clock::now() - drag_mark_).count() > 5)
+          return finish("press never activated the timeline\n");
+        return false;
+      }
+      char line[160];
+      snprintf(line, sizeof(line), "press -> timeline active: %.0f ms, %d frames\n",
+               std::chrono::duration<double, std::milli>(Clock::now() - drag_mark_).count(), drag_frames_);
+      selftest_report_ += line;
+      SelfTestStats("before drag");
+      drag_frames_ = 0;
+      drag_mark_ = Clock::now();
+      selftest_state_ = 13;
+      return false;
+    }
+    case 13: {
+      constexpr int kMoveFrames = 60;
+      ++drag_frames_;
+      const float r = 0.2f + 0.5f * static_cast<float>(drag_frames_) / kMoveFrames;
+      inj_pos_ = true;
+      inj_pos_xy_ = ImVec2(tl_min_.x + (tl_max_.x - tl_min_.x) * r, (tl_min_.y + tl_max_.y) * 0.5f);
+      if (drag_frames_ < kMoveFrames)
+        return false;
+      const double ms = std::chrono::duration<double, std::milli>(Clock::now() - drag_mark_).count();
+      char line[160];
+      snprintf(line, sizeof(line), "drag: %d mouse moves in %.0f ms (%.1f ms per UI frame)\n", kMoveFrames, ms, ms / kMoveFrames);
+      selftest_report_ += line;
+      SelfTestStats("during drag");
+      inj_pos_ = true;
+      inj_button_ = 2;
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 14;
+      return false;
+    }
+    case 14: {
+      if (!peek_pending_ && !waited(0.5))
+        return false;  // the release has not reached the timeline yet
+      if (peek_pending_ && !waited(15))
+        return false;
+      char line[200];
+      snprintf(line, sizeof(line), "release -> shown: %s (%.0f ms, last peek %.0f ms)\n", peek_pending_ ? "NOT SHOWN" : "ok",
+               std::chrono::duration<double, std::milli>(Clock::now() - selftest_wait_).count(), last_peek_ui_ms_);
+      selftest_report_ += line;
+      SelfTestStats("after release");
+      return finish("done\n");
+    }
   }
   return true;
+}
+
+void PlaybackView::SelfTestInject() {
+  ImGuiIO& io = ImGui::GetIO();
+  if (inj_pos_)
+    io.AddMousePosEvent(inj_pos_xy_.x, inj_pos_xy_.y);
+  if (inj_button_)
+    io.AddMouseButtonEvent(0, inj_button_ == 1);
+  inj_pos_ = false;
+  inj_button_ = 0;
+}
+
+void PlaybackView::SelfTestFrame(double interval_ms, double cpu_ms, const std::string& breakdown) {
+  ++frames_;
+  sum_interval_ += interval_ms;
+  if (interval_ms > 40)
+    ++slow_frames_;
+  if (interval_ms > max_interval_) {
+    max_interval_ = interval_ms;
+    char b[96];
+    snprintf(b, sizeof(b), "interval %.1f ms, App::Frame %.1f ms:", interval_ms, cpu_ms);
+    slowest_ = b + breakdown;
+  }
+}
+
+void PlaybackView::SelfTestStats(const char* phase) {
+  char line[200];
+  snprintf(line, sizeof(line), "  [%s] %d UI frames, avg %.1f ms, max %.1f ms, >40 ms: %d\n", phase, frames_,
+           frames_ ? sum_interval_ / frames_ : 0.0, max_interval_, slow_frames_);
+  selftest_report_ += line;
+  selftest_report_ += "    slowest frame: " + slowest_ + "\n";
+  frames_ = slow_frames_ = 0;
+  sum_interval_ = max_interval_ = 0;
+  slowest_.clear();
 }

@@ -14,6 +14,7 @@ class App {
   ~App();
   // Draws one frame. Sets `quit` when the user chose File > Exit.
   void Frame(bool& quit);
+  void BeforeNewFrame();
 
  private:
   void DrawMenu(bool& quit);

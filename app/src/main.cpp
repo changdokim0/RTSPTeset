@@ -179,6 +179,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
 
       ImGui_ImplDX11_NewFrame();
       ImGui_ImplWin32_NewFrame();
+      app.BeforeNewFrame();  // self-test input injection (after the backend's own mouse events)
       ImGui::NewFrame();
       bool quit = false;
       app.Frame(quit);

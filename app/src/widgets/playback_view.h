@@ -44,6 +44,9 @@ class PlaybackView {
   // BLAZE_TESTER_SELFTEST=peek: clicks the timeline at a few positions through the normal UI path and
   // writes click -> shown latency to `out`. Returns true when finished.
   bool SelfTestStep(const std::string& out_path);
+  void SelfTestInject();  // queues the simulated mouse input (called before ImGui::NewFrame)
+  // Per UI frame: interval since the previous frame (incl. Present/vsync), CPU time of App::Frame, per-panel times.
+  void SelfTestFrame(double interval_ms, double cpu_ms, const std::string& breakdown);
 
  private:
   enum class Mode { Paused, Forward, Reverse };
@@ -58,6 +61,7 @@ class PlaybackView {
   double Speed() const;
   void DrawTimeline();
   void DrawStats();
+  void SelfTestStats(const char* phase);
 
   std::unique_ptr<tester::ArchivePlayer> player_;
   std::string config_key_;
@@ -103,4 +107,14 @@ class PlaybackView {
   int selftest_index_ = 0;
   Clock::time_point selftest_wait_{};
   std::string selftest_report_;
+  ImVec2 tl_min_{}, tl_max_{};
+  bool timeline_active_ = false;
+  bool inj_pos_ = false;
+  ImVec2 inj_pos_xy_{};
+  int inj_button_ = 0;  // 1 press, 2 release
+  int drag_frames_ = 0;
+  Clock::time_point drag_mark_{};
+  int frames_ = 0, slow_frames_ = 0;
+  double max_interval_ = 0, sum_interval_ = 0;
+  std::string slowest_;
 };
