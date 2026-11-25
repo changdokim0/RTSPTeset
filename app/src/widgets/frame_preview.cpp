@@ -6,6 +6,7 @@
 #include "imgui.h"
 #include "tester/archive_file.h"
 #include "tester/time_util.h"
+#include "widgets/playback_view.h"
 #include "widgets/ui_util.h"
 
 using tester::FrameRecord;
@@ -19,6 +20,8 @@ FramePreview::FramePreview() : decoder_(std::make_unique<tester::FrameDecoder>()
 FramePreview::~FramePreview() = default;
 
 void FramePreview::Show(const std::string& source, const std::vector<FrameRecord>& records, size_t index) {
+  if (playback_)
+    playback_->Deactivate();  // a peeked record replaces the playback picture
   if (index >= records.size())
     return;
   source_ = source;
@@ -136,6 +139,8 @@ void FramePreview::HandleResult(Output& out, ID3D11Device* device, ID3D11DeviceC
 
 void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context, bool& hw_mode, bool* open) {
   device_ = device;
+  if (playback_)
+    playback_->Update(device, context);
   hw_mode_ = hw_mode;
 
   if (auto out = task_.TakeIfReady()) {
@@ -173,13 +178,23 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
   }
 
   if (!record_) {
-    ImGui::TextDisabled("Select a record in 'Archive File' or 'Archive Reader'.");
+    // No record peeked yet: the timeline below can still be used to pick a position.
+    if (ImGui::BeginTabBar("preview_tabs")) {
+      if (ImGui::BeginTabItem("Picture")) {
+        DrawPictureTab();
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
+    }
     ImGui::End();
     return;
   }
 
   const FrameRecord& r = *record_;
-  ImGui::Text("[%s] #%zu  %s", source_.c_str(), r.index, tester::KindName(r.kind));
+  if (playback_ && playback_->Active())
+    ImGui::Text("[Timeline playback]");
+  else
+    ImGui::Text("[%s] #%zu  %s", source_.c_str(), r.index, tester::KindName(r.kind));
   if (task_.Busy()) {
     ImGui::SameLine();
     ImGui::TextColored(ui::ColorWarn(), "decoding...");
@@ -187,33 +202,7 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
 
   if (ImGui::BeginTabBar("preview_tabs")) {
     if (ImGui::BeginTabItem("Picture")) {
-      ImVec4 c = status_kind_ == StatusKind::Error ? ui::ColorError()
-                 : status_kind_ == StatusKind::Warn ? ui::ColorWarn()
-                 : status_kind_ == StatusKind::Ok   ? ui::ColorOk()
-                                                    : ui::ColorDim();
-      ImGui::TextColored(c, "%s", status_.c_str());
-      if (!pipeline_.empty())
-        ImGui::TextDisabled("%s", pipeline_.c_str());
-      if (!image_info_.empty())
-        ImGui::TextDisabled("%s", image_info_.c_str());
-
-      void* tex_id = showing_gpu_ ? static_cast<void*>(converter_.Srv()) : texture_.Id();
-      const int tw = showing_gpu_ ? converter_.Width() : texture_.Width();
-      const int th = showing_gpu_ ? converter_.Height() : texture_.Height();
-      if (tex_id && tw > 0 && th > 0) {
-        ImVec2 avail = ImGui::GetContentRegionAvail();
-        ImVec2 size(static_cast<float>(tw), static_cast<float>(th));
-        if (fit_ && avail.x > 0 && avail.y > 0) {
-          float scale = std::min(avail.x / size.x, avail.y / size.y);
-          size = ImVec2(size.x * scale, size.y * scale);
-          ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail.x - size.x) * 0.5f);
-          ImGui::Image(reinterpret_cast<ImTextureID>(tex_id), size);
-        } else {
-          ImGui::BeginChild("img_scroll", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-          ImGui::Image(reinterpret_cast<ImTextureID>(tex_id), size);
-          ImGui::EndChild();
-        }
-      }
+      DrawPictureTab();
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Details")) {
@@ -289,4 +278,48 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
     }
     ImGui::End();
   }
+}
+
+void FramePreview::DrawPictureTab() {
+  const bool player_picture = playback_ && playback_->Active();
+  if (player_picture) {
+    ImGui::TextDisabled("%s", playback_->PictureInfo().c_str());
+  } else if (record_) {
+    ImVec4 c = status_kind_ == StatusKind::Error ? ui::ColorError()
+               : status_kind_ == StatusKind::Warn ? ui::ColorWarn()
+               : status_kind_ == StatusKind::Ok   ? ui::ColorOk()
+                                                  : ui::ColorDim();
+    ImGui::TextColored(c, "%s", status_.c_str());
+    if (!pipeline_.empty())
+      ImGui::TextDisabled("%s", pipeline_.c_str());
+    if (!image_info_.empty())
+      ImGui::TextDisabled("%s", image_info_.c_str());
+  } else {
+    ImGui::TextDisabled("Select a record in 'Archive File' or 'Archive Reader', or click the timeline below.");
+  }
+
+  // Picture area: everything above the playback controls.
+  const float controls_h = playback_ ? playback_->ControlsHeight() : 0.0f;
+  const float area_h = std::max(ImGui::GetContentRegionAvail().y - controls_h, 60.0f);
+  ImGui::BeginChild("picture_area", ImVec2(0, area_h), ImGuiChildFlags_None, fit_ ? ImGuiWindowFlags_None : ImGuiWindowFlags_HorizontalScrollbar);
+  if (player_picture) {
+    playback_->DrawPicture(ImGui::GetContentRegionAvail(), fit_);
+  } else {
+    void* tex_id = showing_gpu_ ? static_cast<void*>(converter_.Srv()) : texture_.Id();
+    const int tw = showing_gpu_ ? converter_.Width() : texture_.Width();
+    const int th = showing_gpu_ ? converter_.Height() : texture_.Height();
+    if (tex_id && tw > 0 && th > 0) {
+      ImVec2 avail = ImGui::GetContentRegionAvail();
+      ImVec2 size(static_cast<float>(tw), static_cast<float>(th));
+      if (fit_ && avail.x > 0 && avail.y > 0) {
+        float scale = std::min(avail.x / size.x, avail.y / size.y);
+        size = ImVec2(size.x * scale, size.y * scale);
+        ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail.x - size.x) * 0.5f);
+      }
+      ImGui::Image(reinterpret_cast<ImTextureID>(tex_id), size);
+    }
+  }
+  ImGui::EndChild();
+  if (playback_)
+    playback_->DrawControls();
 }

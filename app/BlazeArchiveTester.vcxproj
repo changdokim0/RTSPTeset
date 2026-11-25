@@ -64,6 +64,7 @@
     <ClInclude Include="src\widgets\analysis_view.h" />
     <ClInclude Include="src\widgets\frame_preview.h" />
     <ClInclude Include="src\widgets\hex_view.h" />
+    <ClInclude Include="src\widgets\playback_view.h" />
     <ClInclude Include="src\widgets\record_table.h" />
     <ClInclude Include="src\widgets\ui_util.h" />
     <ClCompile Include="src\main.cpp" />
@@ -76,6 +77,7 @@
     <ClCompile Include="src\widgets\analysis_view.cpp" />
     <ClCompile Include="src\widgets\frame_preview.cpp" />
     <ClCompile Include="src\widgets\hex_view.cpp" />
+    <ClCompile Include="src\widgets\playback_view.cpp" />
     <ClCompile Include="src\widgets\record_table.cpp" />
     <ClCompile Include="src\widgets\ui_util.cpp" />
   </ItemGroup>

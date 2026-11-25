@@ -430,3 +430,56 @@ TEST(ArchiveReaderData, PFramesAfterSeekAreDecodableWithPrefix) {
   std::cout << "  first record " << FrameTypeName(first->frame_type) << ", prefix " << r.decode_prefix.size() << " frame(s), decoded chain "
             << chain.size() << "\n";
 }
+
+// Seek(Prev) followed by GetNextData must continue forward in time across GOP boundaries.
+// (Found with the player: after the GOP of the seek, data jumped back to the start of the hour.)
+TEST(ArchiveReaderData, SeekPrevThenReadIsConsistent) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  auto r = s.SeekAndRead(env.time_ms, false, 300);
+  ASSERT_TRUE(r.ok) << r.message;
+  ASSERT_FALSE(r.records.empty());
+  auto rep = Analyze(r.records);
+  EXPECT_EQ(rep.CountIssues(Severity::Error), 0u) << IssuesText(rep, Severity::Error);
+}
+
+// GetPrevData must keep walking back GOP by GOP, also when the walk starts at a GOP boundary.
+// (Found with the player: starting at some I-frames it returned one GOP and then null.)
+// Checks the I-frames of the next few GOPs after ARCHIVE_TEST_TIME as starting points.
+TEST(ArchiveReaderData, GetPrevDataWalksBackFromGopStart) {
+  REQUIRE_READER_ENV(env);
+  std::vector<uint64_t> starts;
+  {
+    ArchiveReaderSession s(env.config);
+    auto r = s.SeekAndRead(env.time_ms, true, 400);
+    for (const auto& rec : r.records)
+      if (rec.IsKeyFrame() && starts.size() < 5)
+        starts.push_back(rec.timestamp_ms);
+  }
+  ASSERT_FALSE(starts.empty());
+  for (uint64_t start : starts) {
+    ArchiveReaderSession s(env.config);
+    ASSERT_TRUE(s.Seek(start, false).ok);
+    auto g = s.GetGop(false);
+    ASSERT_TRUE(g.ok) << g.message;
+    uint64_t lowest = UINT64_MAX;
+    for (const auto& rec : g.records)
+      if (rec.IsVideo())
+        lowest = std::min(lowest, rec.timestamp_ms);
+    for (int i = 0; i < 3; ++i) {
+      auto r = s.GetPrev(ReadDataType::Video);
+      EXPECT_TRUE(r.ok) << "start " << start << " (" << FormatLocal(start) << "): GetPrevData #" << (i + 1) << " returned null";
+      if (!r.ok)
+        break;
+      uint64_t lo = UINT64_MAX, hi = 0;
+      for (const auto& rec : r.records)
+        if (rec.IsVideo()) {
+          lo = std::min(lo, rec.timestamp_ms);
+          hi = std::max(hi, rec.timestamp_ms);
+        }
+      EXPECT_LT(hi, lowest) << "start " << start << ": GetPrevData #" << (i + 1) << " did not go back";
+      EXPECT_LT(lowest - hi, 1000u) << "start " << start << ": GetPrevData #" << (i + 1) << " skipped data";
+      lowest = lo;
+    }
+  }
+}

@@ -53,6 +53,7 @@
     <ClCompile Include="test_analysis.cpp" />
     <ClCompile Include="test_archive_data.cpp" />
     <ClCompile Include="test_hex_util.cpp" />
+    <ClCompile Include="test_player.cpp" />
     <ClCompile Include="test_rtsp_url.cpp" />
     <ClCompile Include="test_settings.cpp" />
     <ClCompile Include="test_text_format.cpp" />

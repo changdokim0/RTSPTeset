@@ -45,6 +45,10 @@
   <ItemGroup>
     <!-- Tester core -->
     <ClInclude Include="include\tester\archive_analysis.h" />
+    <ClInclude Include="include\tester\archive_player.h" />
+    <ClInclude Include="include\tester\onvif_meta.h" />
+    <ClInclude Include="include\tester\stream_decoder.h" />
+    <ClInclude Include="src\ffmpeg_common.h" />
     <ClInclude Include="include\tester\archive_file.h" />
     <ClInclude Include="include\tester\archive_reader_session.h" />
     <ClInclude Include="include\tester\frame_decoder.h" />
@@ -59,6 +63,10 @@
     <ClInclude Include="include\tester\time_util.h" />
     <ClInclude Include="include\tester\yuv_convert.h" />
     <ClCompile Include="src\archive_analysis.cpp" />
+    <ClCompile Include="src\archive_player.cpp" />
+    <ClCompile Include="src\ffmpeg_common.cpp" />
+    <ClCompile Include="src\onvif_meta.cpp" />
+    <ClCompile Include="src\stream_decoder.cpp" />
     <ClCompile Include="src\archive_file.cpp" />
     <ClCompile Include="src\archive_reader_session.cpp" />
     <ClCompile Include="src\archive_records.cpp" />

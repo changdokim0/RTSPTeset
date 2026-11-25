@@ -29,6 +29,8 @@ class FramePreview {
   void Show(const std::string& source, const std::vector<tester::FrameRecord>& records, size_t index);
   // Draws the "Frame Preview" window. `hw_mode` is the persisted HW/SW choice.
   void DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context, bool& hw_mode, bool* open);
+  // Timeline / player drawn under the picture (owned by AppContext).
+  void SetPlayback(class PlaybackView* playback) { playback_ = playback; }
 
  private:
   struct Job {
@@ -77,4 +79,6 @@ class FramePreview {
   std::string pipeline_;
   std::string image_info_;
   bool fit_ = true;
+  class PlaybackView* playback_ = nullptr;
+  void DrawPictureTab();
 };

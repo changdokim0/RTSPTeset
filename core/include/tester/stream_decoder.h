@@ -1,0 +1,85 @@
+#pragma once
+// Streaming decoder for playback: one persistent FFmpeg context, packets fed in order, every
+// decoded picture returned as a compact CPU YUV frame (NV12, or P010 for 10-bit) that the GPU
+// converts at presentation time. Unlike FrameDecoder (peek), nothing is re-decoded per frame.
+//
+// D3D11VA is used when requested and available; decoded surfaces are copied to CPU memory so
+// frames can be queued / buffered for reverse playback without holding decoder surfaces.
+
+#include <d3d11.h>
+
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <vector>
+
+#include "Pnx++/Media/MediaDefine.h"
+#include "tester/frame_decoder.h"  // DecodeMode
+
+struct AVCodecContext;
+struct AVBufferRef;
+struct AVFrame;
+struct AVPacket;
+
+namespace tester {
+
+struct YuvFrame {
+  uint64_t timestamp_ms = 0;
+  int width = 0;
+  int height = 0;
+  bool p010 = false;  // 16-bit samples (10-bit content in the high bits); NV12 otherwise
+  bool full_range = false;
+  bool bt709 = false;
+  int y_pitch = 0;   // bytes per row of `y`
+  int uv_pitch = 0;  // bytes per row of `uv` (interleaved U,V; (height+1)/2 rows)
+  std::vector<uint8_t> y;
+  std::vector<uint8_t> uv;
+  bool hardware = false;  // decoded with D3D11VA
+
+  size_t Bytes() const { return y.size() + uv.size(); }
+};
+using YuvFramePtr = std::shared_ptr<YuvFrame>;
+
+class StreamDecoder {
+ public:
+  StreamDecoder() = default;
+  ~StreamDecoder();
+  StreamDecoder(const StreamDecoder&) = delete;
+  StreamDecoder& operator=(const StreamDecoder&) = delete;
+
+  // Takes effect at the next Begin(). `device` is needed for Hardware.
+  void SetMode(DecodeMode mode, ID3D11Device* device);
+
+  // Prepares for a new run of packets starting at an I-frame: (re)opens the context when the
+  // codec or mode changed, otherwise only flushes it.
+  bool Begin(Pnx::Media::VideoCodecType codec, std::string& error);
+  // Feeds one packet; appends the pictures that became available (usually exactly one).
+  bool Push(const uint8_t* data, size_t size, uint64_t timestamp_ms, std::vector<YuvFramePtr>& out, std::string& error);
+  // Returns the pictures still held by the decoder (end of a GOP / of the data) and resets it.
+  void Drain(std::vector<YuvFramePtr>& out);
+
+  bool IsOpen() const { return ctx_ != nullptr; }
+  bool Hardware() const { return hw_active_; }
+  Pnx::Media::VideoCodecType Codec() const { return codec_; }
+  const std::string& FallbackReason() const { return fallback_reason_; }
+
+ private:
+  bool Open(Pnx::Media::VideoCodecType codec, bool hw, std::string& error);
+  void Close();
+  void Receive(std::vector<YuvFramePtr>& out);
+  bool ToYuv(AVFrame* frame, YuvFrame& out);
+
+  DecodeMode mode_ = DecodeMode::Software;
+  ID3D11Device* device_ = nullptr;
+  AVBufferRef* hw_device_ = nullptr;
+  bool hw_active_ = false;
+  Pnx::Media::VideoCodecType codec_ = Pnx::Media::VideoCodecType::Unknown;
+  DecodeMode opened_mode_ = DecodeMode::Software;
+  AVCodecContext* ctx_ = nullptr;
+  AVPacket* packet_ = nullptr;
+  AVFrame* frame_ = nullptr;
+  AVFrame* sw_frame_ = nullptr;
+  std::string fallback_reason_;
+};
+
+}  // namespace tester

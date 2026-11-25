@@ -32,6 +32,9 @@
     <Filter Include="Module Under Test (read-only)\blaze_logger">
       <UniqueIdentifier>{30CDD60A-16E5-75CF-4D62-A98746DF48A7}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Playback">
+      <UniqueIdentifier>{38BA5A6A-0EE3-8A2F-6369-478B98B1C8F0}</UniqueIdentifier>
+    </Filter>
     <Filter Include="RTSP">
       <UniqueIdentifier>{0679B8E9-B7AF-B944-4D72-7AF3816D7654}</UniqueIdentifier>
     </Filter>
@@ -51,6 +54,9 @@
     </ClCompile>
     <ClCompile Include="src\archive_records.cpp">
       <Filter>Archive</Filter>
+    </ClCompile>
+    <ClCompile Include="src\ffmpeg_common.cpp">
+      <Filter>Decode</Filter>
     </ClCompile>
     <ClCompile Include="src\frame_decoder.cpp">
       <Filter>Decode</Filter>
@@ -124,6 +130,15 @@
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
     </ClCompile>
+    <ClCompile Include="src\archive_player.cpp">
+      <Filter>Playback</Filter>
+    </ClCompile>
+    <ClCompile Include="src\onvif_meta.cpp">
+      <Filter>Playback</Filter>
+    </ClCompile>
+    <ClCompile Include="src\stream_decoder.cpp">
+      <Filter>Playback</Filter>
+    </ClCompile>
     <ClCompile Include="src\rtsp_load_test.cpp">
       <Filter>RTSP</Filter>
     </ClCompile>
@@ -166,6 +181,9 @@
       <Filter>Decode</Filter>
     </ClInclude>
     <ClInclude Include="include\tester\yuv_convert.h">
+      <Filter>Decode</Filter>
+    </ClInclude>
+    <ClInclude Include="src\ffmpeg_common.h">
       <Filter>Decode</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\archive_manager\includes\archive_define.h">
@@ -239,6 +257,15 @@
     </ClInclude>
     <ClInclude Include="..\modules\blaze_logger\blaze_logger.h">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\archive_player.h">
+      <Filter>Playback</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\onvif_meta.h">
+      <Filter>Playback</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\stream_decoder.h">
+      <Filter>Playback</Filter>
     </ClInclude>
     <ClInclude Include="include\tester\rtsp_load_test.h">
       <Filter>RTSP</Filter>

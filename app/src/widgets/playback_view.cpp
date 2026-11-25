@@ -1,0 +1,359 @@
+#include "widgets/playback_view.h"
+
+#include <algorithm>
+#include <cmath>
+
+#include "tester/settings.h"
+#include "tester/time_util.h"
+#include "widgets/ui_util.h"
+
+namespace {
+constexpr double kSpeeds[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0};
+constexpr int kSpeedCount = static_cast<int>(sizeof(kSpeeds) / sizeof(kSpeeds[0]));
+const char* kSpeedLabels[] = {"1/8x", "1/4x", "1/2x", "1x", "2x", "4x", "8x", "16x"};
+constexpr double kGapJumpMs = 2000;  // forward: a recording gap larger than this is skipped instantly
+
+std::string TimeAndEpoch(uint64_t ms) { return tester::FormatLocal(ms) + " | " + std::to_string(ms); }
+}  // namespace
+
+PlaybackView::~PlaybackView() { Shutdown(); }
+
+void PlaybackView::Shutdown() { player_.reset(); }
+
+void PlaybackView::Sync(const tester::ReaderConfig& cfg, bool hw_decode, ID3D11Device* device) {
+  const std::string key = cfg.base_directory + "|" + tester::JoinList(cfg.drives) + "|" + cfg.channel_id + "|" + std::to_string(cfg.profile) +
+                          "|" + (hw_decode ? "hw" : "sw");
+  if (player_ && key == config_key_)
+    return;
+  if (!player_)
+    player_ = std::make_unique<tester::ArchivePlayer>();
+  player_->Configure(cfg, hw_decode ? tester::DecodeMode::Hardware : tester::DecodeMode::Software, device);
+  config_key_ = key;
+  mode_ = Mode::Paused;
+  meta_.clear();
+}
+
+void PlaybackView::RefreshTimeline() {
+  if (player_)
+    player_->RefreshTimeline();
+}
+
+void PlaybackView::Deactivate() {
+  if (mode_ != Mode::Paused)
+    Pause();
+  active_ = false;
+}
+
+double PlaybackView::Speed() const { return kSpeeds[std::clamp(speed_index_, 0, kSpeedCount - 1)]; }
+
+double PlaybackView::MediaNow() const {
+  const double elapsed = std::chrono::duration<double, std::milli>(Clock::now() - anchor_wall_).count();
+  const double dir = mode_ == Mode::Reverse ? -1.0 : 1.0;
+  return anchor_media_ms_ + dir * elapsed * Speed();
+}
+
+void PlaybackView::Reanchor(double media_ms) {
+  anchor_media_ms_ = media_ms;
+  anchor_wall_ = Clock::now();
+}
+
+void PlaybackView::StartPlay(Mode m) {
+  if (!player_ || shown_ms_ == 0)
+    return;
+  player_->Play(m == Mode::Forward, shown_ms_);
+  mode_ = m;
+  active_ = true;
+  Reanchor(static_cast<double>(shown_ms_));
+  stat_wall_ = Clock::now();
+  stat_presented_ = presented_;
+  stat_media_ = shown_ms_;
+}
+
+void PlaybackView::Pause() {
+  if (player_)
+    player_->Pause(shown_ms_);
+  mode_ = Mode::Paused;
+}
+
+void PlaybackView::Step(bool forward) {
+  if (!player_ || shown_ms_ == 0)
+    return;
+  mode_ = Mode::Paused;
+  active_ = true;
+  player_->Step(forward, shown_ms_);
+}
+
+void PlaybackView::Present(const tester::YuvFramePtr& f, ID3D11Device* device, ID3D11DeviceContext* context) {
+  std::string err;
+  if (!converter_.ConvertFrame(device, context, *f, err))
+    return;
+  shown_ms_ = f->timestamp_ms;
+  shown_w_ = f->width;
+  shown_h_ = f->height;
+  shown_hw_ = f->hardware;
+  shown_p010_ = f->p010;
+  active_ = true;
+  ++presented_;
+}
+
+void PlaybackView::Update(ID3D11Device* device, ID3D11DeviceContext* context) {
+  if (!player_)
+    return;
+  for (auto& m : player_->TakeMeta())
+    meta_.push_back(std::move(m));
+  while (meta_.size() > 6000)
+    meta_.pop_front();
+
+  if (mode_ == Mode::Paused) {
+    // Peek / step results are shown at once; anything else is stale.
+    while (auto f = player_->Front()) {
+      player_->PopFront();
+      if (f->immediate)
+        Present(f->frame, device, context);
+    }
+    return;
+  }
+
+  const bool forward = mode_ == Mode::Forward;
+  double now = MediaNow();
+  tester::YuvFramePtr due;
+  while (auto f = player_->Front()) {
+    const double ts = static_cast<double>(f->frame->timestamp_ms);
+    if (f->immediate) {
+      player_->PopFront();
+      due = f->frame;
+      continue;
+    }
+    // Recording gap: jump over it instead of waiting in real time.
+    if (forward && ts - static_cast<double>(shown_ms_) > kGapJumpMs && now < ts) {
+      Reanchor(ts);
+      now = ts;
+    }
+    const bool is_due = forward ? ts <= now : ts >= now;
+    if (!is_due)
+      break;
+    if (due)
+      ++skipped_presents_;
+    due = f->frame;
+    player_->PopFront();
+  }
+  if (due) {
+    Present(due, device, context);
+  } else {
+    // Decoder behind the clock: hold the clock at the shown frame instead of racing ahead.
+    const double lag = forward ? now - static_cast<double>(shown_ms_) : static_cast<double>(shown_ms_) - now;
+    if (lag > 250.0 * Speed())
+      Reanchor(static_cast<double>(shown_ms_));
+    if (player_->State() == tester::PlayState::Ended && !player_->Front())
+      mode_ = Mode::Paused;
+  }
+
+  const double wall = std::chrono::duration<double>(Clock::now() - stat_wall_).count();
+  if (wall >= 1.0) {
+    fps_ = static_cast<double>(presented_ - stat_presented_) / wall;
+    effective_speed_ = std::abs(static_cast<double>(shown_ms_) - static_cast<double>(stat_media_)) / 1000.0 / wall;
+    stat_wall_ = Clock::now();
+    stat_presented_ = presented_;
+    stat_media_ = shown_ms_;
+  }
+}
+
+std::string PlaybackView::PictureInfo() const {
+  char buf[200];
+  snprintf(buf, sizeof(buf), "playback | %dx%d | %s | %s", shown_w_, shown_h_, shown_p010_ ? "P010" : "NV12",
+           shown_hw_ ? "HW decode (D3D11VA) -> GPU convert" : "SW decode -> GPU convert");
+  return buf;
+}
+
+void PlaybackView::DrawPicture(ImVec2 size, bool fit) {
+  if (!converter_.Valid())
+    return;
+  ImVec2 img(static_cast<float>(converter_.Width()), static_cast<float>(converter_.Height()));
+  if (fit && img.x > 0 && img.y > 0 && size.x > 0 && size.y > 0) {
+    const float s = std::min(size.x / img.x, size.y / img.y);
+    img = ImVec2(img.x * s, img.y * s);
+    ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (size.x - img.x) * 0.5f);
+  }
+  ImGui::Image(reinterpret_cast<ImTextureID>(converter_.Srv()), img);
+  if (!show_boxes_ || meta_.empty())
+    return;
+
+  // Metadata of the shown frame: latest metadata at or slightly after it, not older than 1 s.
+  const tester::MetaFrame* best = nullptr;
+  for (auto it = meta_.rbegin(); it != meta_.rend(); ++it) {
+    if (it->timestamp_ms <= shown_ms_ + 50 && it->timestamp_ms + 1000 >= shown_ms_) {
+      best = &*it;
+      break;
+    }
+  }
+  if (!best)
+    return;
+  const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
+  const float w = p1.x - p0.x, h = p1.y - p0.y;
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  for (const auto& b : best->boxes) {
+    const ImVec2 a(p0.x + b.left * w, p0.y + b.top * h), c(p0.x + b.right * w, p0.y + b.bottom * h);
+    dl->AddRect(a, c, IM_COL32(255, 210, 0, 230), 0.0f, 0, 2.0f);
+    std::string label = b.type.empty() ? ("#" + b.object_id) : (b.type + " #" + b.object_id);
+    if (b.likelihood >= 0)
+      label += " " + std::to_string(static_cast<int>(b.likelihood * 100)) + "%";
+    dl->AddText(ImVec2(a.x + 2, a.y - ImGui::GetTextLineHeight() - 1), IM_COL32(255, 210, 0, 255), label.c_str());
+  }
+}
+
+float PlaybackView::ControlsHeight() const {
+  const ImGuiStyle& st = ImGui::GetStyle();
+  float h = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + st.ItemSpacing.y;  // transport + timeline + labels
+  h += ImGui::GetFrameHeightWithSpacing();                                                                         // stats header
+  if (show_stats_)
+    h += ImGui::GetTextLineHeightWithSpacing() * 6.0f;
+  return h;
+}
+
+void PlaybackView::DrawControls() {
+  ImGui::Separator();
+  if (!player_) {
+    ImGui::TextDisabled("Timeline: set up 'Archive Reader' and press 'Timeline 갱신'.");
+    return;
+  }
+  const bool can_play = shown_ms_ != 0;
+  {
+    ui::DisabledScope d(!can_play);
+    if (ImGui::Button(mode_ == Mode::Reverse ? "|| Pause##rev" : "<< Reverse"))
+      mode_ == Mode::Reverse ? Pause() : StartPlay(Mode::Reverse);
+    ImGui::SetItemTooltip("Reverse playback: GetPrevData returns a whole GOP, decoded in one pass and shown newest first");
+    ImGui::SameLine();
+    if (ImGui::Button(mode_ == Mode::Forward ? "|| Pause##fwd" : "> Play"))
+      mode_ == Mode::Forward ? Pause() : StartPlay(Mode::Forward);
+    ImGui::SetItemTooltip("Forward playback: GetNextData one call at a time, every frame decoded once");
+    ImGui::SameLine();
+    if (ImGui::Button("|< -1"))
+      Step(false);
+    ImGui::SetItemTooltip("Previous frame");
+    ImGui::SameLine();
+    if (ImGui::Button("+1 >|"))
+      Step(true);
+    ImGui::SetItemTooltip("Next frame");
+  }
+  ImGui::SameLine();
+  ImGui::TextDisabled("|");
+  ImGui::SameLine();
+  if (ImGui::Button("-") && speed_index_ > 0) {
+    const double now = mode_ == Mode::Paused ? static_cast<double>(shown_ms_) : MediaNow();
+    --speed_index_;
+    Reanchor(now);
+  }
+  ImGui::SetItemTooltip("Slower");
+  ImGui::SameLine();
+  ImGui::Text("%5s", kSpeedLabels[speed_index_]);
+  ImGui::SameLine();
+  if (ImGui::Button("+") && speed_index_ < kSpeedCount - 1) {
+    const double now = mode_ == Mode::Paused ? static_cast<double>(shown_ms_) : MediaNow();
+    ++speed_index_;
+    Reanchor(now);
+  }
+  ImGui::SetItemTooltip("Faster");
+  ImGui::SameLine();
+  ImGui::Checkbox("Meta boxes", &show_boxes_);
+  ImGui::SameLine();
+  if (shown_ms_)
+    ImGui::Text("%s", TimeAndEpoch(shown_ms_).c_str());
+  else
+    ImGui::TextDisabled("click the timeline to pick a position");
+  if (mode_ != Mode::Paused && effective_speed_ > 0 && effective_speed_ < Speed() * 0.9) {
+    ImGui::SameLine();
+    ImGui::TextColored(ui::ColorWarn(), "(actual %.2fx)", effective_speed_);
+  }
+
+  DrawTimeline();
+  DrawStats();
+}
+
+void PlaybackView::DrawTimeline() {
+  const tester::TimelineRange tl = player_->Timeline();
+  const float width = ImGui::GetContentRegionAvail().x;
+  const float height = ImGui::GetFrameHeight();
+  const ImVec2 p0 = ImGui::GetCursorScreenPos();
+  ImGui::InvisibleButton("##timeline", ImVec2(std::max(width, 10.0f), height));
+  const bool hovered = ImGui::IsItemHovered();
+  const bool active = ImGui::IsItemActive();
+  const ImVec2 p1(p0.x + width, p0.y + height);
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  dl->AddRectFilled(p0, p1, ImGui::GetColorU32(ImGuiCol_FrameBg), 3.0f);
+
+  if (!tl.valid) {
+    const char* text = tl.message.empty() ? "Archive Reader > 'Timeline 갱신' to load the recorded range" : tl.message.c_str();
+    dl->AddText(ImVec2(p0.x + 8, p0.y + (height - ImGui::GetTextLineHeight()) * 0.5f), ImGui::GetColorU32(ImGuiCol_TextDisabled), text);
+    ImGui::Dummy(ImVec2(0, ImGui::GetTextLineHeight()));
+    return;
+  }
+  const double span = static_cast<double>(std::max<uint64_t>(tl.end_ms - tl.begin_ms, 1));
+  auto to_x = [&](uint64_t ms) {
+    return p0.x + static_cast<float>((static_cast<double>(std::clamp(ms, tl.begin_ms, tl.end_ms) - tl.begin_ms) / span) * width);
+  };
+  auto to_ms = [&](float x) {
+    const double r = std::clamp(static_cast<double>((x - p0.x) / std::max(width, 1.0f)), 0.0, 1.0);
+    return tl.begin_ms + static_cast<uint64_t>(r * span);
+  };
+  // The whole range is drawn as recorded (gaps are not resolved).
+  dl->AddRectFilled(ImVec2(p0.x, p0.y + 3), ImVec2(p1.x, p1.y - 3), IM_COL32(60, 140, 95, 255), 2.0f);
+
+  if (shown_ms_ >= tl.begin_ms && shown_ms_ <= tl.end_ms) {
+    const float x = to_x(shown_ms_);
+    dl->AddLine(ImVec2(x, p0.y - 2), ImVec2(x, p1.y + 2), IM_COL32(255, 255, 255, 255), 2.0f);
+    dl->AddTriangleFilled(ImVec2(x - 5, p0.y - 6), ImVec2(x + 5, p0.y - 6), ImVec2(x, p0.y), IM_COL32(255, 255, 255, 255));
+  }
+
+  const float mx = ImGui::GetIO().MousePos.x;
+  if (active) {
+    dragging_ = true;
+    drag_ms_ = to_ms(mx);
+    const float x = to_x(drag_ms_);
+    dl->AddLine(ImVec2(x, p0.y - 2), ImVec2(x, p1.y + 2), IM_COL32(255, 210, 0, 255), 2.0f);
+    ImGui::BeginTooltip();
+    ImGui::Text("%s", tester::FormatLocal(drag_ms_).c_str());
+    ImGui::Text("epoch %llu", static_cast<unsigned long long>(drag_ms_));
+    ImGui::TextDisabled("UTC %s", tester::FormatUtc(drag_ms_).c_str());
+    ImGui::EndTooltip();
+  } else if (hovered) {
+    const uint64_t ms = to_ms(mx);
+    ImGui::SetTooltip("%s\nepoch %llu\nclick or drag to move", tester::FormatLocal(ms).c_str(), static_cast<unsigned long long>(ms));
+  }
+  if (dragging_ && ImGui::IsItemDeactivated()) {
+    // Release: move the peek position (nearest recording when there is no data at that time).
+    dragging_ = false;
+    if (mode_ != Mode::Paused)
+      Pause();
+    active_ = true;
+    player_->Peek(drag_ms_);
+  }
+
+  // Range labels.
+  const std::string left = tester::FormatLocal(tl.begin_ms), right = tester::FormatLocal(tl.end_ms);
+  ImGui::TextDisabled("%s", left.c_str());
+  const float rw = ImGui::CalcTextSize(right.c_str()).x;
+  ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetContentRegionMax().x - rw));
+  ImGui::TextDisabled("%s", right.c_str());
+}
+
+void PlaybackView::DrawStats() {
+  show_stats_ = ImGui::CollapsingHeader("Playback stats");
+  if (!show_stats_)
+    return;
+  const tester::PlayerStats st = player_->Stats();
+  const char* mode = mode_ == Mode::Forward ? "forward" : mode_ == Mode::Reverse ? "reverse" : "paused";
+  ImGui::Text("%s %s | presented %.1f fps | actual speed %.2fx | shown %llu, not shown %llu (UI slower than stream)", mode, kSpeedLabels[speed_index_],
+              fps_, effective_speed_, static_cast<unsigned long long>(presented_), static_cast<unsigned long long>(skipped_presents_));
+  ImGui::Text("GetNextData %llu calls, avg %.2f ms | GetPrevData %llu calls, avg %.2f ms", static_cast<unsigned long long>(st.next_calls),
+              st.avg_next_ms, static_cast<unsigned long long>(st.prev_calls), st.avg_prev_ms);
+  ImGui::Text("decoded %llu frames, avg %.2f ms/frame | %s%s", static_cast<unsigned long long>(st.frames_decoded), st.avg_decode_ms,
+              st.hardware ? "HW (D3D11VA)" : "SW", st.fallback.empty() ? "" : (" - HW unavailable: " + st.fallback).c_str());
+  ImGui::Text("reverse buffer %zu frames (%zu MB) | P-frames skipped before first I-frame %llu", st.reverse_buffered, st.reverse_buffered_mb,
+              static_cast<unsigned long long>(st.skipped_until_key));
+  const bool problems = st.ts_regressions || st.prev_fallbacks;
+  ImGui::TextColored(problems ? ui::ColorWarn() : ui::ColorDim(),
+                     "timestamp regressions %llu | gaps > 1 s %llu | GetPrevData null fallbacks %llu (archive_manager)",
+                     static_cast<unsigned long long>(st.ts_regressions), static_cast<unsigned long long>(st.gaps),
+                     static_cast<unsigned long long>(st.prev_fallbacks));
+  ImGui::TextDisabled("player: %s", player_->Status().c_str());
+}

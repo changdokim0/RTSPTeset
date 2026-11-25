@@ -516,3 +516,7 @@ ReadResult ArchiveReaderSession::NearestFiles(uint64_t time_ms, bool next, bool 
 }
 
 }  // namespace tester
+
+namespace tester {
+ArchiveManager* AcquireArchiveManagerFor(const ReaderConfig& cfg) { return AcquireArchiveManager(cfg); }
+}  // namespace tester

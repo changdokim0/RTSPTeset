@@ -59,6 +59,15 @@ void ArchiveReaderPanel::Draw(AppContext& ctx) {
       ctx.settings.archive.profile = 1;  // Primary
     initialized_ = true;
   }
+  {
+    // The timeline / player under the Frame Preview follows this panel's configuration.
+    tester::ReaderConfig cfg;
+    cfg.base_directory = ctx.settings.archive.base_directory;
+    cfg.drives = ctx.settings.archive.drives;
+    cfg.channel_id = ctx.settings.archive.channel_id;
+    cfg.profile = ctx.settings.archive.profile;
+    ctx.playback.Sync(cfg, ctx.settings.archive.hw_decode, ctx.device);
+  }
   if (auto r = task_.TakeIfReady()) {
     Entry e;
     tester::AnalysisOptions opt;
@@ -157,6 +166,16 @@ void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
   auto& a = ctx.settings.archive;
   ui::DisabledScope d(busy);
   const char* types[] = {"All", "Video", "Audio", "Meta"};
+
+  // ---- timeline (Frame Preview) ----
+  if (ImGui::Button("Timeline 갱신")) {
+    ctx.SaveSettings();
+    ctx.playback.RefreshTimeline();
+  }
+  ImGui::SetItemTooltip("Finds the oldest and newest recording file of this channel on all drives and sets the timeline\n"
+                        "under the Frame Preview picture to that range (end = last recorded GOP).");
+  ImGui::SameLine();
+  ImGui::TextDisabled("timeline + playback controls are under the Frame Preview picture");
 
   // ---- position ----
   auto time = ui::TimeInput("Time", a.seek_time);

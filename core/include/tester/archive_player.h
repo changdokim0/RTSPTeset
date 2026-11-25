@@ -1,0 +1,174 @@
+#pragma once
+// Plays an archive channel through ArchiveManager on its own thread.
+//
+//   Forward : GetNextData one call at a time; every video packet goes once through a persistent
+//             StreamDecoder (no re-decoding from the I-frame per frame).
+//   Reverse : GetPrevData returns a whole GOP; the GOP is decoded in one pass and the pictures are
+//             buffered and handed out newest-first.
+//   Peek    : seek to a time and decode up to the frame at that time (used by the timeline).
+//
+// The player uses its own ReaderObjects, so it never moves the Archive Reader panel's reader.
+// Decoded frames are queued for the UI, which paces them by timestamp and playback speed.
+// All commands are asynchronous; results carry a generation so stale frames are discarded.
+
+#include <d3d11.h>
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <deque>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "Pnx++/Media/MediaSourceFrame.h"
+#include "tester/archive_reader_session.h"
+#include "tester/onvif_meta.h"
+#include "tester/stream_decoder.h"
+
+class ReaderObject;
+
+namespace tester {
+
+struct TimelineRange {
+  bool valid = false;
+  uint64_t begin_ms = 0;
+  uint64_t end_ms = 0;
+  size_t drives_with_data = 0;
+  std::string message;
+};
+
+struct PlayerFrame {
+  uint64_t generation = 0;
+  bool immediate = false;  // peek / step result: show at once, outside the playback clock
+  YuvFramePtr frame;
+};
+
+struct PlayerStats {
+  uint64_t next_calls = 0;
+  uint64_t prev_calls = 0;
+  uint64_t prev_fallbacks = 0;  // GetPrevData returned null too early; Seek + GetStreamGop used instead
+  uint64_t frames_decoded = 0;
+  double avg_next_ms = 0;    // ArchiveManager::GetNextData
+  double avg_prev_ms = 0;    // ArchiveManager::GetPrevData
+  double avg_decode_ms = 0;  // per decoded frame
+  uint64_t skipped_until_key = 0;  // P-frames read before the first I-frame (not decodable)
+  uint64_t ts_regressions = 0;     // forward playback: frame timestamp went backwards
+  uint64_t gaps = 0;               // forward playback: > 1 s between frames
+  size_t reverse_buffered = 0;
+  size_t reverse_buffered_mb = 0;
+  bool hardware = false;
+  std::string fallback;  // why HW decoding was not used
+};
+
+enum class PlayState { Idle, Playing, Reverse, Ended };
+
+class ArchivePlayer {
+ public:
+  ArchivePlayer();
+  ~ArchivePlayer();
+  ArchivePlayer(const ArchivePlayer&) = delete;
+  ArchivePlayer& operator=(const ArchivePlayer&) = delete;
+
+  // Applies a reader configuration and decode mode; stops playback when the configuration changed.
+  void Configure(const ReaderConfig& cfg, DecodeMode mode, ID3D11Device* device);
+
+  void RefreshTimeline();
+  // Shows the frame at `time_ms` (nearest recording when there is none at that time).
+  void Peek(uint64_t time_ms);
+  // `shown_ms` is the timestamp of the frame currently on screen (0 = none).
+  void Play(bool forward, uint64_t shown_ms);
+  void Pause(uint64_t shown_ms);
+  void Step(bool forward, uint64_t shown_ms);
+
+  // Frame queue for the UI (only frames of the current generation are returned).
+  std::optional<PlayerFrame> Front();
+  void PopFront();
+  std::vector<MetaFrame> TakeMeta();
+
+  TimelineRange Timeline() const;
+  PlayerStats Stats() const;
+  PlayState State() const;
+  std::string Status() const;
+  bool Busy() const { return busy_; }
+
+ private:
+  enum class CmdType { Configure, Timeline, Peek, Play, Pause, Step };
+  struct Cmd {
+    CmdType type;
+    uint64_t generation = 0;
+    uint64_t time_ms = 0;
+    bool forward = true;
+    ReaderConfig cfg;
+    DecodeMode mode = DecodeMode::Software;
+    ID3D11Device* device = nullptr;
+  };
+
+  void Post(Cmd c, bool new_generation);
+  void Run();
+  void Execute(const Cmd& c);
+  bool Produce();  // one frame for the current play direction; false at the end of data
+
+  struct Packet {
+    uint64_t ts = 0;
+    bool key = false;
+    Pnx::Media::VideoCodecType codec = Pnx::Media::VideoCodecType::Unknown;
+    Pnx::Media::MediaSourceFramePtr data;
+  };
+
+  // forward path
+  bool SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next);
+  bool FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts);
+  bool PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before);
+  bool ReadForward();  // one GetNextData call; decoded frames go to carry_
+  // reverse path
+  bool PrepareReverse(uint64_t time_ms);
+  bool LoadPreviousGop();
+
+  void Emit(const YuvFramePtr& f, bool immediate, uint64_t generation);
+  void SetStatus(std::string s);
+  void Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::Media::VideoCodecType codec, bool key, std::vector<YuvFramePtr>& out);
+
+  // ---- shared with the UI thread (guarded by mtx_) ----
+  mutable std::mutex mtx_;
+  std::condition_variable cv_;
+  std::deque<Cmd> cmds_;
+  std::deque<PlayerFrame> out_;
+  std::deque<MetaFrame> meta_out_;
+  TimelineRange timeline_;
+  PlayerStats stats_;
+  std::string status_;
+  PlayState state_ = PlayState::Idle;
+  std::atomic<uint64_t> generation_{0};
+  std::atomic<bool> busy_{false};
+  bool quit_ = false;
+
+  // ---- worker-thread state ----
+  ReaderConfig cfg_;
+  bool configured_ = false;
+  StreamDecoder decoder_;
+  unsigned char cseq_ = 0;
+  uint64_t play_generation_ = 0;
+
+  std::shared_ptr<ReaderObject> fwd_reader_;
+  bool fwd_ready_ = false;
+  bool fwd_have_key_ = false;
+  uint64_t last_fed_ms_ = 0;  // newest packet fed to the decoder on the forward path
+  bool need_begin_ = true;  // flush the decoder at the next I-frame (start of a new packet run)
+  uint64_t fwd_anchor_ms_ = 0;  // last frame handed out on the forward path
+  std::deque<YuvFramePtr> carry_;
+
+  std::shared_ptr<ReaderObject> rev_reader_;
+  bool rev_ready_ = false;
+  uint64_t rev_anchor_ms_ = 0;  // last frame handed out on the reverse path
+  uint64_t rev_lowest_ms_ = 0;  // oldest packet already decoded
+  std::deque<YuvFramePtr> rev_buffer_;  // newest first
+  size_t rev_bytes_ = 0;
+
+  std::thread thread_;  // last: started after every member is constructed
+};
+
+}  // namespace tester

@@ -54,6 +54,16 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
     - read u8/u16/u32 values at the cursor
 
     **별도 창으로** opens the hex viewer in its own dockable window.
+- **Timeline and playback** (under the Frame Preview picture, for the Archive Reader channel):
+  - **Timeline 갱신** (Archive Reader > ArchiveManager API) finds the oldest and newest recording file of the channel on all drives. The timeline spans that range.
+  - Click the timeline to show the frame at that time, or the nearest recording when there is none. Dragging shows the local time and epoch, and moves there on release.
+  - **Play** reads forward with `GetNextData`, one call at a time, and decodes every frame once.
+  - **Reverse** reads with `GetPrevData`, which returns a whole GOP. The GOP is decoded in one pass and shown newest first.
+  - **|< -1 / +1 >|** step one frame. **- / +** change the speed (1/8x to 16x). When decoding cannot keep up, the actual speed is shown.
+  - **Meta boxes** draws ONVIF bounding boxes from the metadata stream.
+  - **Playback stats** shows call and decode timings, and the timestamp regressions and `GetPrevData` fallbacks found while playing.
+
+  The player uses its own `ReaderObject`s, so it never moves the reader used by the panel. With HW decode, D3D11VA decodes each frame, which is copied to compact NV12 (P010 for 10-bit) and converted on the GPU when shown.
 - **File Analysis**: checks the loaded file for errors and warnings, such as:
   - timestamps going backwards
   - duplicate timestamps

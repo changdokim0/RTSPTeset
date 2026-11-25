@@ -4,6 +4,7 @@
 
 #include <cstring>
 
+#include "tester/stream_decoder.h"
 #include "tester/yuv_convert.h"
 
 namespace tester {
@@ -74,6 +75,11 @@ bool Compile(const char* entry, const char* target, ID3DBlob** blob, std::string
 GpuYuvConverter::~GpuYuvConverter() { Release(); }
 
 void GpuYuvConverter::Release() {
+  SafeRelease(up_y_srv_);
+  SafeRelease(up_uv_srv_);
+  SafeRelease(up_y_);
+  SafeRelease(up_uv_);
+  up_w_ = up_h_ = 0;
   SafeRelease(rgb_srv_);
   SafeRelease(rgb_rtv_);
   SafeRelease(rgb_tex_);
@@ -216,7 +222,13 @@ bool GpuYuvConverter::Convert(ID3D11Device* device, ID3D11DeviceContext* context
   context->CopySubresourceRegion(yuv_tex_, 0, 0, 0, 0, frame.texture, frame.array_index, &box);
 
   // 2) YUV -> BGRA with the matrix matching the stream
-  const YuvMatrix m = GetYuvMatrix(frame.full_range, frame.bt709);
+  Draw(context, y_srv_, uv_srv_, w, h, frame.full_range, frame.bt709);
+  return true;
+}
+
+void GpuYuvConverter::Draw(ID3D11DeviceContext* context, ID3D11ShaderResourceView* y, ID3D11ShaderResourceView* uv, int w, int h,
+                           bool full_range, bool bt709) {
+  const YuvMatrix m = GetYuvMatrix(full_range, bt709);
   ShaderParams p = {};
   std::memcpy(p.row0, m.rows[0], sizeof(float) * 3);
   std::memcpy(p.row1, m.rows[1], sizeof(float) * 3);
@@ -225,7 +237,7 @@ bool GpuYuvConverter::Convert(ID3D11Device* device, ID3D11DeviceContext* context
   context->UpdateSubresource(cb_, 0, nullptr, &p, 0, 0);
 
   D3D11_VIEWPORT vp = {0.0f, 0.0f, static_cast<float>(w), static_cast<float>(h), 0.0f, 1.0f};
-  ID3D11ShaderResourceView* srvs[2] = {y_srv_, uv_srv_};
+  ID3D11ShaderResourceView* srvs[2] = {y, uv};
   context->IASetInputLayout(nullptr);
   context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
   context->VSSetShader(vs_, nullptr, 0);
@@ -244,6 +256,71 @@ bool GpuYuvConverter::Convert(ID3D11Device* device, ID3D11DeviceContext* context
   ID3D11ShaderResourceView* null_srvs[2] = {nullptr, nullptr};
   context->PSSetShaderResources(0, 2, null_srvs);
   context->OMSetRenderTargets(0, nullptr, nullptr);
+}
+
+bool GpuYuvConverter::EnsureUploadTextures(ID3D11Device* device, int w, int h, bool p010, std::string& error) {
+  if (up_y_ && up_w_ == w && up_h_ == h && up_p010_ == p010)
+    return true;
+  SafeRelease(up_y_srv_);
+  SafeRelease(up_uv_srv_);
+  SafeRelease(up_y_);
+  SafeRelease(up_uv_);
+  D3D11_TEXTURE2D_DESC td = {};
+  td.MipLevels = 1;
+  td.ArraySize = 1;
+  td.SampleDesc.Count = 1;
+  td.Usage = D3D11_USAGE_DYNAMIC;
+  td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+  td.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+  td.Width = static_cast<UINT>(w);
+  td.Height = static_cast<UINT>(h);
+  td.Format = p010 ? DXGI_FORMAT_R16_UNORM : DXGI_FORMAT_R8_UNORM;
+  HRESULT hr = device->CreateTexture2D(&td, nullptr, &up_y_);
+  td.Width = static_cast<UINT>((w + 1) / 2);
+  td.Height = static_cast<UINT>((h + 1) / 2);
+  td.Format = p010 ? DXGI_FORMAT_R16G16_UNORM : DXGI_FORMAT_R8G8_UNORM;
+  if (SUCCEEDED(hr))
+    hr = device->CreateTexture2D(&td, nullptr, &up_uv_);
+  if (SUCCEEDED(hr))
+    hr = device->CreateShaderResourceView(up_y_, nullptr, &up_y_srv_);
+  if (SUCCEEDED(hr))
+    hr = device->CreateShaderResourceView(up_uv_, nullptr, &up_uv_srv_);
+  if (FAILED(hr)) {
+    error = "creating upload textures failed";
+    SafeRelease(up_y_srv_);
+    SafeRelease(up_uv_srv_);
+    SafeRelease(up_y_);
+    SafeRelease(up_uv_);
+    return false;
+  }
+  up_w_ = w;
+  up_h_ = h;
+  up_p010_ = p010;
+  return true;
+}
+
+bool GpuYuvConverter::ConvertFrame(ID3D11Device* device, ID3D11DeviceContext* context, const YuvFrame& frame, std::string& error) {
+  if (!device || !context || frame.width <= 0 || frame.height <= 0 || frame.y.empty() || frame.uv.empty()) {
+    error = "invalid frame";
+    return false;
+  }
+  const int w = frame.width, h = frame.height;
+  if (!EnsurePipeline(device, error) || !EnsureUploadTextures(device, w, h, frame.p010, error) || !EnsureRgbTarget(device, w, h, error))
+    return false;
+  auto upload = [&](ID3D11Texture2D* tex, const std::vector<uint8_t>& src, int pitch, int rows) {
+    D3D11_MAPPED_SUBRESOURCE map = {};
+    if (FAILED(context->Map(tex, 0, D3D11_MAP_WRITE_DISCARD, 0, &map)))
+      return false;
+    for (int r = 0; r < rows; ++r)
+      std::memcpy(static_cast<uint8_t*>(map.pData) + static_cast<size_t>(r) * map.RowPitch, src.data() + static_cast<size_t>(r) * pitch, pitch);
+    context->Unmap(tex, 0);
+    return true;
+  };
+  if (!upload(up_y_, frame.y, frame.y_pitch, h) || !upload(up_uv_, frame.uv, frame.uv_pitch, (h + 1) / 2)) {
+    error = "texture upload failed";
+    return false;
+  }
+  Draw(context, up_y_srv_, up_uv_srv_, w, h, frame.full_range, frame.bt709);
   return true;
 }
 

@@ -14,6 +14,7 @@ App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
   ctx_.settings_path = tester::Settings::DefaultPath();
   ctx_.settings.Load(ctx_.settings_path);
   ctx_.log = tester::InstallLogBuffer();
+  ctx_.preview.SetPlayback(&ctx_.playback);
 
   // ---- Register test panels here ----
   auto file_panel = std::make_unique<ArchiveFilePanel>();
@@ -27,6 +28,7 @@ App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
 App::~App() {
   ctx_.SaveSettings();
   panels_.clear();                  // stops running RTSP sessions / waits for worker jobs
+  ctx_.playback.Shutdown();         // player thread uses ArchiveManager: stop it first
   tester::ShutdownArchiveManager();  // joins ArchiveManager's worker threads (if it was used)
 }
 

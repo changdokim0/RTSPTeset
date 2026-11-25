@@ -9,6 +9,7 @@
 #include "tester/log_buffer.h"
 #include "tester/settings.h"
 #include "widgets/frame_preview.h"
+#include "widgets/playback_view.h"
 
 struct AppContext {
   ID3D11Device* device = nullptr;
@@ -16,7 +17,8 @@ struct AppContext {
   tester::Settings settings;
   std::filesystem::path settings_path;
   std::shared_ptr<tester::LogBuffer> log;
-  FramePreview preview;  // single preview window fed by whichever panel selected a frame
+  PlaybackView playback;  // timeline / player for the Archive Reader channel (drawn inside the preview)
+  FramePreview preview;   // single preview window fed by whichever panel selected a frame
 
   void SaveSettings() const { settings.Save(settings_path); }
 };

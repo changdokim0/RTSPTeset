@@ -11,7 +11,8 @@ $root = Split-Path -Parent $PSScriptRoot
 # Core sources grouped by feature (base name of include\tester\X.h / src\X.cpp).
 $coreGroups = @{
   'Archive' = @('archive_file', 'archive_reader_session', 'archive_records', 'frame_record', 'archive_analysis')
-  'Decode'  = @('frame_decoder', 'gpu_yuv_converter', 'yuv_convert')
+  'Decode'  = @('frame_decoder', 'gpu_yuv_converter', 'yuv_convert', 'ffmpeg_common')
+  'Playback' = @('archive_player', 'stream_decoder', 'onvif_meta')
   'RTSP'    = @('rtsp_load_test', 'rtsp_session_builder')
   'Util'    = @('settings', 'time_util', 'log_buffer', 'text_format', 'hex_util')
 }

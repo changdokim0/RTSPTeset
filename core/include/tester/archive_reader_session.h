@@ -15,6 +15,7 @@
 
 #include "tester/frame_record.h"
 
+class ArchiveManager;
 class ReaderObject;
 
 namespace tester {
@@ -126,6 +127,10 @@ class ArchiveReaderSession {
   ReadResult OpenFileImpl(const std::string& utf8_path, uint64_t time_ms);
   ReadResult NearestFilesImpl(uint64_t time_ms, bool next, bool include_current);
 };
+
+// Applies `cfg` (save path, drives) to the ArchiveManager singleton and returns it. Shared by every
+// component that reads through ArchiveManager (reader session, player).
+::ArchiveManager* AcquireArchiveManagerFor(const ReaderConfig& cfg);
 
 // Joins ArchiveManager's worker threads (ArchiveManager::Destroy) if it was used. Call once at exit.
 void ShutdownArchiveManager();
