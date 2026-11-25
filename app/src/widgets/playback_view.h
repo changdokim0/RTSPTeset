@@ -39,6 +39,12 @@ class PlaybackView {
   float ControlsHeight() const;
   std::string PictureInfo() const;
 
+  // Timeline click: show the frame at `ms` (also used by the self test).
+  void RequestPeek(uint64_t ms);
+  // BLAZE_TESTER_SELFTEST=peek: clicks the timeline at a few positions through the normal UI path and
+  // writes click -> shown latency to `out`. Returns true when finished.
+  bool SelfTestStep(const std::string& out_path);
+
  private:
   enum class Mode { Paused, Forward, Reverse };
   using Clock = std::chrono::steady_clock;
@@ -84,4 +90,17 @@ class PlaybackView {
   uint64_t stat_presented_ = 0;
   uint64_t stat_media_ = 0;
   bool show_stats_ = false;
+
+  // click -> shown latency of the last peek
+  bool peek_pending_ = false;
+  uint64_t peek_target_ = 0;
+  Clock::time_point peek_requested_{};
+  double last_peek_ui_ms_ = -1;
+  tester::PlayerStats::SeekTiming last_peek_player_{};
+
+  // self test
+  int selftest_state_ = 0;
+  int selftest_index_ = 0;
+  Clock::time_point selftest_wait_{};
+  std::string selftest_report_;
 };

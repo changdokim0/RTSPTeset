@@ -62,6 +62,15 @@ struct PlayerStats {
   size_t reverse_buffered_mb = 0;
   bool hardware = false;
   std::string fallback;  // why HW decoding was not used
+  // Last seek / peek, split by step (ms).
+  struct SeekTiming {
+    double seek_gop = 0;     // Seek(Prev) + GetStreamGop for the GOP holding the target
+    double decode = 0;       // decoding that GOP up to the target
+    int decoded = 0;         // frames decoded for it
+    double seek_next = 0;    // Seek(Next) for the forward reader
+    double read_next = 0;    // GetNextData + decode until the frame after the target
+    double total = 0;
+  } last_seek;
 };
 
 enum class PlayState { Idle, Playing, Reverse, Ended };
@@ -150,6 +159,10 @@ class ArchivePlayer {
   ReaderConfig cfg_;
   bool configured_ = false;
   StreamDecoder decoder_;
+  // HW decode runs on the player's own D3D11 device (same GPU as the UI's). Sharing the UI device
+  // made every frame's GPU->CPU copy wait for the UI thread's rendering / vsync (~50 ms per frame).
+  ID3D11Device* ui_device_ = nullptr;
+  ID3D11Device* own_device_ = nullptr;
   unsigned char cseq_ = 0;
   uint64_t play_generation_ = 0;
 

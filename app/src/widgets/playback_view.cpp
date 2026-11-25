@@ -3,6 +3,9 @@
 #include <algorithm>
 #include <cmath>
 
+#include <fstream>
+
+#include "blaze_logger.h"
 #include "tester/settings.h"
 #include "tester/time_util.h"
 #include "widgets/ui_util.h"
@@ -108,8 +111,17 @@ void PlaybackView::Update(ID3D11Device* device, ID3D11DeviceContext* context) {
     // Peek / step results are shown at once; anything else is stale.
     while (auto f = player_->Front()) {
       player_->PopFront();
-      if (f->immediate)
-        Present(f->frame, device, context);
+      if (!f->immediate)
+        continue;
+      Present(f->frame, device, context);
+      if (peek_pending_) {
+        peek_pending_ = false;
+        last_peek_ui_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - peek_requested_).count();
+        last_peek_player_ = player_->Stats().last_seek;
+        const auto& s = last_peek_player_;
+        BLAZE_LOG_INFO("[Timeline] peek {} -> shown {} in {:.0f} ms (player {:.0f} ms: seek+gop {:.0f}, decode {:.0f} ({} frames), seek next {:.0f}, read next {:.0f})",
+                       peek_target_, shown_ms_, last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded, s.seek_next, s.read_next);
+      }
     }
     return;
   }
@@ -264,6 +276,11 @@ void PlaybackView::DrawControls() {
     ImGui::SameLine();
     ImGui::TextColored(ui::ColorWarn(), "(actual %.2fx)", effective_speed_);
   }
+  ImGui::SameLine();
+  if (peek_pending_)
+    ImGui::TextColored(ui::ColorWarn(), "loading... %.0f ms", std::chrono::duration<double, std::milli>(Clock::now() - peek_requested_).count());
+  else if (last_peek_ui_ms_ >= 0)
+    ImGui::TextDisabled("peek %.0f ms (player %.0f ms)", last_peek_ui_ms_, last_peek_player_.total);
 
   DrawTimeline();
   DrawStats();
@@ -322,10 +339,7 @@ void PlaybackView::DrawTimeline() {
   if (dragging_ && ImGui::IsItemDeactivated()) {
     // Release: move the peek position (nearest recording when there is no data at that time).
     dragging_ = false;
-    if (mode_ != Mode::Paused)
-      Pause();
-    active_ = true;
-    player_->Peek(drag_ms_);
+    RequestPeek(drag_ms_);
   }
 
   // Range labels.
@@ -356,4 +370,76 @@ void PlaybackView::DrawStats() {
                      static_cast<unsigned long long>(st.ts_regressions), static_cast<unsigned long long>(st.gaps),
                      static_cast<unsigned long long>(st.prev_fallbacks));
   ImGui::TextDisabled("player: %s", player_->Status().c_str());
+}
+
+void PlaybackView::RequestPeek(uint64_t ms) {
+  if (!player_)
+    return;
+  if (mode_ != Mode::Paused)
+    Pause();
+  active_ = true;
+  peek_pending_ = true;
+  peek_target_ = ms;
+  peek_requested_ = Clock::now();
+  player_->Peek(ms);
+}
+
+bool PlaybackView::SelfTestStep(const std::string& out_path) {
+  constexpr double kPositions[] = {0.10, 0.35, 0.50, 0.62, 0.90, 0.11, 0.51};
+  constexpr int kCount = static_cast<int>(sizeof(kPositions) / sizeof(kPositions[0]));
+  auto waited = [&](double s) { return std::chrono::duration<double>(Clock::now() - selftest_wait_).count() > s; };
+  auto finish = [&](const std::string& last) {
+    selftest_report_ += last;
+    std::ofstream(out_path) << selftest_report_;
+    return true;
+  };
+  if (!player_)
+    return false;  // waits for the Archive Reader panel to configure the player
+  switch (selftest_state_) {
+    case 0:
+      player_->RefreshTimeline();
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 1;
+      return false;
+    case 1: {
+      const auto tl = player_->Timeline();
+      if (tl.valid) {
+        selftest_report_ += "timeline: " + tl.message + "\n";
+        selftest_state_ = 2;
+      } else if (waited(30)) {
+        return finish("timeline not available: " + tl.message + "\n");
+      }
+      return false;
+    }
+    case 2: {
+      if (selftest_index_ >= kCount)
+        return finish("done\n");
+      const auto tl = player_->Timeline();
+      const uint64_t ms = tl.begin_ms + static_cast<uint64_t>(kPositions[selftest_index_] * static_cast<double>(tl.end_ms - tl.begin_ms));
+      RequestPeek(ms);
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 3;
+      return false;
+    }
+    case 3: {
+      if (peek_pending_ && !waited(15))
+        return false;
+      char line[400];
+      const auto& s = last_peek_player_;
+      if (peek_pending_)
+        snprintf(line, sizeof(line), "peek %d @ %s: NOT SHOWN after 15 s (player status: %s)\n", selftest_index_,
+                 tester::FormatLocal(peek_target_).c_str(), player_->Status().c_str());
+      else
+        snprintf(line, sizeof(line),
+                 "peek %d @ %s: click->shown %.0f ms | player %.0f ms (seek+gop %.0f, decode %.0f / %d frames, seek next %.0f, read next %.0f)\n",
+                 selftest_index_, tester::FormatLocal(peek_target_).c_str(), last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded, s.seek_next,
+                 s.read_next);
+      selftest_report_ += line;
+      peek_pending_ = false;
+      ++selftest_index_;
+      selftest_state_ = 2;
+      return false;
+    }
+  }
+  return true;
 }

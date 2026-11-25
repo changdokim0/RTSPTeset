@@ -1,5 +1,11 @@
 #include "app.h"
 
+#include <Windows.h>
+
+#include <string>
+
+#include "tester/time_util.h"
+
 #include "imgui.h"
 #include "imgui_internal.h"  // DockBuilder API for the default layout
 #include "panels/archive_file_panel.h"
@@ -86,6 +92,13 @@ void App::DrawMenu(bool& quit) {
 }
 
 void App::Frame(bool& quit) {
+  // BLAZE_TESTER_SELFTEST=peek: drive the timeline through the real UI path, write selftest.log, quit.
+  static const bool selftest = [] {
+    char buf[16] = {};
+    return GetEnvironmentVariableA("BLAZE_TESTER_SELFTEST", buf, sizeof(buf)) > 0 && std::string(buf) == "peek";
+  }();
+  if (selftest && ctx_.playback.SelfTestStep(tester::WideToUtf8((ctx_.settings_path.parent_path() / L"selftest.log").wstring())))
+    quit = true;
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) {
     file_panel_->visible = true;
     file_panel_->RequestOpenDialog();

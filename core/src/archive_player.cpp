@@ -8,6 +8,8 @@
 #include <string_view>
 #include <typeinfo>
 
+#include <dxgi.h>
+
 #include "archive_manager.h"
 #include "blaze_logger.h"
 #include "file_searcher.h"
@@ -63,6 +65,24 @@ uint64_t FindEdgeFile(const std::filesystem::path& dir, const std::string& profi
   return 0;
 }
 
+// A D3D11 device with video support on the same adapter as `ui` (or the default adapter).
+ID3D11Device* CreateDecodeDevice(ID3D11Device* ui) {
+  IDXGIAdapter* adapter = nullptr;
+  if (ui) {
+    IDXGIDevice* dxgi = nullptr;
+    if (SUCCEEDED(ui->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) && dxgi) {
+      dxgi->GetAdapter(&adapter);
+      dxgi->Release();
+    }
+  }
+  ID3D11Device* device = nullptr;
+  HRESULT hr = D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+  if (adapter)
+    adapter->Release();
+  return SUCCEEDED(hr) ? device : nullptr;
+}
+
 }  // namespace
 
 ArchivePlayer::ArchivePlayer() : thread_([this] { Run(); }) {}
@@ -75,6 +95,8 @@ ArchivePlayer::~ArchivePlayer() {
   cv_.notify_all();
   if (thread_.joinable())
     thread_.join();
+  if (own_device_)
+    own_device_->Release();  // the decoder's FFmpeg context holds its own reference
 }
 
 // ---------------------------------------------------------------- UI-thread API
@@ -347,11 +369,17 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
   last_fed_ms_ = 0;
   carry_.clear();
 
+  PlayerStats::SeekTiming tm;
+  const auto t_start = Clock::now();
   // 1) Decode the GOP holding time_ms up to that time -> exact frame, decoder primed.
   YuvFramePtr last_le;
   std::vector<Packet> gop;
   std::shared_ptr<ReaderObject> side;
-  if (FetchGop(side, time_ms, gop)) {
+  auto t0 = Clock::now();
+  const bool have_gop = FetchGop(side, time_ms, gop);
+  tm.seek_gop = MsSince(t0);
+  t0 = Clock::now();
+  if (have_gop) {
     std::vector<YuvFramePtr> frames;
     for (const auto& p : gop) {
       if (p.ts > time_ms)
@@ -365,7 +393,10 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
     for (auto& f : frames)
       if (f->timestamp_ms <= time_ms)
         last_le = f;
+    tm.decoded = static_cast<int>(frames.size());
   }
+  tm.decode = MsSince(t0);
+  t0 = Clock::now();
 
   // 2) Continue with GetNextData from a reader positioned by Seek(Next) (Seek(Prev) followed by
   //    GetNextData returns older data once the current GOP ends - see the reader tests).
@@ -376,6 +407,8 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
     }
     fwd_reader_.reset();
   }
+  tm.seek_next = MsSince(t0);
+  t0 = Clock::now();
   for (int i = 0; fwd_reader_ && i < kMaxReadsToTarget; ++i) {
     if (!ReadForward())
       break;  // end of data
@@ -385,6 +418,12 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
     }
     if (!carry_.empty())
       break;
+  }
+  tm.read_next = MsSince(t0);
+  tm.total = MsSince(t_start);
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    stats_.last_seek = tm;
   }
   if (at_or_before)
     *at_or_before = last_le;
@@ -553,7 +592,14 @@ void ArchivePlayer::Execute(const Cmd& c) {
   switch (c.type) {
     case CmdType::Configure: {
       cfg_ = c.cfg;
-      decoder_.SetMode(c.mode, c.device);
+      if (c.mode == DecodeMode::Hardware && (!own_device_ || c.device != ui_device_)) {
+        if (own_device_)
+          own_device_->Release();
+        ui_device_ = c.device;
+        own_device_ = CreateDecodeDevice(c.device);
+      }
+      // Fall back to the UI device only if a separate device could not be created.
+      decoder_.SetMode(c.mode, own_device_ ? own_device_ : c.device);
       fwd_reader_.reset();
       rev_reader_.reset();
       fwd_ready_ = rev_ready_ = false;

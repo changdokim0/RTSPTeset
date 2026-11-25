@@ -4,6 +4,7 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdio>
 #include <iostream>
 #include <thread>
 
@@ -249,4 +250,36 @@ TEST(PlayerData, HardwarePeekAndForward) {
   }
   context->Release();
   device->Release();
+}
+
+// Timeline click latency, split by step. Prints only (no thresholds): used to tune Peek.
+TEST(PlayerData, PeekLatency) {
+  uint64_t t = 0;
+  auto cfg = PlayerEnv(t);
+  if (!cfg)
+    GTEST_SKIP() << "set ARCHIVE_TEST_BASE/DRIVES/CHANNEL/TIME to run this test";
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                    &context);
+  for (bool hw : {false, true}) {
+    if (hw && !device)
+      continue;
+    ArchivePlayer p;
+    p.Configure(*cfg, hw ? DecodeMode::Hardware : DecodeMode::Software, device);
+    for (int64_t offset : {0LL, 37'000LL, 611'000LL, -1'234'000LL, 5'432'100LL}) {
+      const auto t0 = std::chrono::steady_clock::now();
+      p.Peek(static_cast<uint64_t>(static_cast<int64_t>(t) + offset));
+      ASSERT_TRUE(WaitIdle(p)) << p.Status();
+      const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      Collect(p, 1);
+      const auto s = p.Stats().last_seek;
+      std::printf("  %s peek %+8lld s: total %6.1f ms (wall %6.1f) | seek+gop %6.1f | decode %6.1f (%2d frames) | seek next %6.1f | read next %6.1f\n",
+                  hw ? "HW" : "SW", static_cast<long long>(offset / 1000), s.total, wall, s.seek_gop, s.decode, s.decoded, s.seek_next, s.read_next);
+    }
+  }
+  if (context)
+    context->Release();
+  if (device)
+    device->Release();
 }
