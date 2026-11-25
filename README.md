@@ -1,0 +1,92 @@
+# BLAZE Archive Tester
+
+Test harness for the **archive_manager** read path (`RTSPTester1/archive_manager`) and for RTSP streaming load.
+
+> `RTSPTester1/archive_manager/` (and `RTSPTester1/logs/blaze_logger.*`) is the module under test, copied from another
+> project. **Do not modify it here.** The tester only calls its public API. If you find a bug in it, fix it upstream.
+
+## Layout
+
+| Path | What |
+|---|---|
+| `TesterCore/` | Static lib, no UI. Wraps archive_manager / FFmpeg / RTSP client into testable pieces. Also compiles the archive_manager sources unmodified. |
+| `RTSPTester1/src/` | Dear ImGui (Win32 + D3D11) application → `x64/<Config>/BLAZE ARCHIVE TESTER.exe` |
+| `TesterCore.Tests/` | GoogleTest suite → `x64/<Config>/TesterCore.Tests.exe` |
+| `RTSP/` | RTSP client library (`lib/<Config>/RTSPClient[d].lib`) |
+| `third_party/` | Dear ImGui v1.91.5-docking, GoogleTest v1.15.2 (only the files we build) |
+| `build/Common.props` | Shared include paths, output dirs, link libs |
+
+## Build
+
+Open `RTSPTester1.sln` in Visual Studio 2022 (x64, Debug or Release) and build the solution, or run:
+
+```
+MSBuild RTSPTester1.sln -p:Configuration=Release -p:Platform=x64 -m
+```
+
+The executables are written to `x64\<Config>\`, next to the FFmpeg / OpenSSL DLLs that are already there.
+
+## Using the tester
+
+Panels can be docked anywhere. **View > Reset layout** restores the default layout.
+
+- **Archive File**: opens one `.dat` file and lists every packet in a virtualized table. Shift-click or Shift-arrows selects a range, and Ctrl+C copies it as TSV. You can also export the table to TSV.
+- **Frame Preview**: decodes the selected frame from its GOP with FFmpeg. It tries D3D11VA first and falls back to software. Tabs show details, payload text (for metadata), and a hex dump.
+- **File Analysis**: checks the loaded file for errors and warnings, such as:
+  - timestamps going backwards
+  - duplicate timestamps
+  - gaps larger than the threshold
+  - a first frame that is not an I-frame
+  - zero-sized packets
+  - codec or resolution changes
+
+  It also shows GOP statistics. Click an issue to jump to that record.
+- **Archive Reader**: calls `ReaderWorker` step by step. The available calls are:
+  - Seek Next / Seek Prev
+  - Seek+Read N frames, with checks on the result
+  - GetNextData
+  - GetStreamGop / GetStreamChunk
+  - nearest-file search
+  - GetSearchFile + GetTimeInfo
+  - opening a specific file
+
+  Every call is kept in a history list with its result, records, files and time ranges.
+- **RTSP Load Test**: opens N sessions from a URL template or from a CSV host list (`ip,port` per line). It shows live FPS, average FPS, drops, reorders, idle time, connect time and first-frame time for each session.
+- **Log**: shows BlazeLogger output (archive_manager and the tester), with level and text filters.
+
+Settings are saved to `settings.ini` next to the exe, and the window layout to `imgui.ini`.
+
+### RTSP credentials
+
+Passwords are never stored in `settings.ini` or in the source. Put `{user}:{password}@` in the URL template and set the
+password in an environment variable before starting the tester. The default variable is `RTSP_TESTER_PASSWORD`, and you can change its name in the panel.
+
+```
+setx RTSP_TESTER_PASSWORD "<password>"
+```
+
+If the variable is not set, the credentials part is removed from the URL.
+
+## Tests
+
+```
+x64\Release\TesterCore.Tests.exe
+```
+
+Unit tests need no data. The archive regression tests are skipped unless these environment variables are set:
+
+| Variable | Example |
+|---|---|
+| `ARCHIVE_TEST_FILE` | `D:\...\20261123001004700_primary.dat` |
+| `ARCHIVE_TEST_BASE` | `/Hanwha Vision/BLAZE server/Archive/<id>/<id>` |
+| `ARCHIVE_TEST_DRIVES` | `D:,E:` |
+| `ARCHIVE_TEST_CHANNEL` | channel / session UUID |
+| `ARCHIVE_TEST_TIME` | `1795393230000` or `2026-11-23 00:20:30Z` |
+| `ARCHIVE_TEST_PROFILE` | `1` (primary, default) / `2` (secondary) |
+
+## Adding a new test
+
+- **UI test**: derive from `Panel` (`RTSPTester1/src/app_context.h`), implement `Name()` and `Draw()`, and register it in
+  `App::App()` (`RTSPTester1/src/app.cpp`). Put the logic in `TesterCore`, so that it can also be unit tested.
+- **Automated test**: add a `TEST(...)` to `TesterCore.Tests`. If the test needs real data, read the location from an
+  environment variable and `GTEST_SKIP()` when the variable is not set.
