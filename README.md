@@ -31,7 +31,11 @@ The executables are written to `x64\<Config>\`, next to the FFmpeg / OpenSSL DLL
 Panels can be docked anywhere. **View > Reset layout** restores the default layout.
 
 - **Archive File**: opens one `.dat` file and lists every packet in a virtualized table. Shift-click or Shift-arrows selects a range, and Ctrl+C copies it as TSV. You can also export the table to TSV.
-- **Frame Preview**: decodes the selected frame from its GOP with FFmpeg. It tries D3D11VA first and falls back to software. Tabs show details, payload text (for metadata), and a hex dump.
+- **Frame Preview**: decodes the selected frame from its GOP. A **HW / SW** selector picks the pipeline:
+  - **HW (GPU only)**: D3D11VA decoding on the app's D3D11 device. The decoder surface is copied on the GPU and converted from NV12/P010 to RGB by a pixel shader, so it never goes through CPU memory. If the codec or GPU has no D3D11VA support, the frame is decoded with SW and a warning says so.
+  - **SW (CPU)**: FFmpeg software decoding and CPU color conversion.
+
+  Both pipelines pick BT.601 or BT.709 and limited or full range from the stream. Tabs show details, payload text (for metadata), and a hex dump.
 - **File Analysis**: checks the loaded file for errors and warnings, such as:
   - timestamps going backwards
   - duplicate timestamps

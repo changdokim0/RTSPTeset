@@ -22,7 +22,7 @@
     <Link>
       <AdditionalLibraryDirectories>$(RepoRoot)lib\$(Configuration);$(RepoRoot)lib\$(Configuration)\openssl;$(RepoRoot)lib\$(Configuration)\ffmpeg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
       <!-- Libraries needed by anything that links TesterCore (archive_manager, FFmpeg, RTSP client). -->
-      <AdditionalDependencies>libcrypto.lib;libssl.lib;avcodec.lib;avutil.lib;ws2_32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>libcrypto.lib;libssl.lib;avcodec.lib;avutil.lib;ws2_32.lib;d3d11.lib;d3dcompiler.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)'=='Debug'">

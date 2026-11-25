@@ -95,8 +95,6 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   int prof = std::clamp(a.profile, 0, 3);
   if (ImGui::Combo("Profile##reader", &prof, profiles, 4))
     a.profile = prof;
-  ImGui::SameLine();
-  ImGui::Checkbox("HW decode##reader", &a.hw_decode);
 }
 
 void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
@@ -240,14 +238,14 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
     if (ImGui::BeginTabItem(label)) {
       if (table_.Draw("reader_records", r.records)) {
         if (auto sel = table_.Selected())
-          ctx.preview.Show(Name(), r.records, *sel, ctx.settings.archive.hw_decode);
+          ctx.preview.Show(Name(), r.records, *sel);
       }
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Checks")) {
       if (auto idx = DrawAnalysis(e.report)) {
         table_.Select(*idx);
-        ctx.preview.Show(Name(), r.records, *idx, ctx.settings.archive.hw_decode);
+        ctx.preview.Show(Name(), r.records, *idx);
       }
       ImGui::EndTabItem();
     }

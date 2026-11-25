@@ -7,8 +7,9 @@
 #include "panels/log_panel.h"
 #include "panels/rtsp_panel.h"
 
-App::App(ID3D11Device* device) {
+App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
   ctx_.device = device;
+  ctx_.context = context;
   ctx_.settings_path = tester::Settings::DefaultPath();
   ctx_.settings.Load(ctx_.settings_path);
   ctx_.log = tester::InstallLogBuffer();
@@ -99,7 +100,7 @@ void App::Frame(bool& quit) {
       p->Draw(ctx_);
   }
   if (show_preview_)
-    ctx_.preview.DrawWindow(ctx_.device, &show_preview_);
+    ctx_.preview.DrawWindow(ctx_.device, ctx_.context, ctx_.settings.archive.hw_decode, &show_preview_);
 
   if (show_about_) {
     ImGui::OpenPopup("About");

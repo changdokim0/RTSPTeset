@@ -1,6 +1,9 @@
 #pragma once
 // Decodes the selected video frame (its GOP chain) on a worker thread and shows it,
 // together with details / payload text / hex dump of the selected record.
+//
+//   HW mode: D3D11VA decode -> GPU slice copy -> pixel shader YUV->RGB (never touches CPU memory)
+//   SW mode: CPU decode -> CPU YUV->RGB -> texture upload
 
 #include <d3d11.h>
 
@@ -13,6 +16,7 @@
 #include "gpu_texture.h"
 #include "tester/frame_decoder.h"
 #include "tester/frame_record.h"
+#include "tester/gpu_yuv_converter.h"
 
 class FramePreview {
  public:
@@ -20,9 +24,9 @@ class FramePreview {
   ~FramePreview();
 
   // `source` names who asked (e.g. "Archive File"). Records are copied (buffers are shared_ptr).
-  void Show(const std::string& source, const std::vector<tester::FrameRecord>& records, size_t index, bool hw_decode);
-  // Draws the "Frame Preview" window.
-  void DrawWindow(ID3D11Device* device, bool* open);
+  void Show(const std::string& source, const std::vector<tester::FrameRecord>& records, size_t index);
+  // Draws the "Frame Preview" window. `hw_mode` is the persisted HW/SW choice.
+  void DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context, bool& hw_mode, bool* open);
 
  private:
   struct Job {
@@ -30,28 +34,41 @@ class FramePreview {
     Pnx::Media::VideoCodecType codec{};
     std::vector<tester::FrameRecord> chain;
     bool hw = true;
+    ID3D11Device* device = nullptr;
   };
   struct Output {
     size_t record = 0;
     bool ok = false;
+    bool requested_hw = false;
     std::string message;
     tester::DecodedImage image;
     size_t chain_length = 0;
     double elapsed_ms = 0.0;
   };
 
+  void Request(Job job);
   void Launch(Job job);
+  void HandleResult(Output& out, ID3D11Device* device, ID3D11DeviceContext* context);
 
   std::unique_ptr<tester::FrameDecoder> decoder_;  // only touched by the worker
-  AsyncTask<Output> task_;
-  std::optional<Job> pending_;  // newest request while a decode is running
-  GpuTexture texture_;
+  AsyncTask<Output> task_;                         // declared after decoder_: destroyed (joined) first
+  std::optional<Job> pending_;                     // newest request while a decode is running
+  std::optional<Job> last_job_;                    // re-run when the HW/SW mode changes
+
+  GpuTexture texture_;                 // SW result
+  tester::GpuYuvConverter converter_;  // HW result
+  bool showing_gpu_ = false;
+
+  ID3D11Device* device_ = nullptr;
+  bool hw_mode_ = true;
+
   std::string source_;
   std::optional<tester::FrameRecord> record_;  // selected record (any kind)
   std::string payload_text_;
   std::string hex_;
-  std::string decode_status_;
-  bool decode_ok_ = true;
+  std::string status_;
+  enum class StatusKind { Info, Ok, Warn, Error } status_kind_ = StatusKind::Info;
+  std::string pipeline_;
   std::string image_info_;
   bool fit_ = true;
 };

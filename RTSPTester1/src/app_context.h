@@ -12,6 +12,7 @@
 
 struct AppContext {
   ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;  // immediate context (UI thread only)
   tester::Settings settings;
   std::filesystem::path settings_path;
   std::shared_ptr<tester::LogBuffer> log;

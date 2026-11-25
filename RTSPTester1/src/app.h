@@ -10,7 +10,7 @@ class ArchiveFilePanel;
 
 class App {
  public:
-  explicit App(ID3D11Device* device);
+  App(ID3D11Device* device, ID3D11DeviceContext* context);
   ~App();
   // Draws one frame. Sets `quit` when the user chose File > Exit.
   void Frame(bool& quit);

@@ -1,7 +1,7 @@
 #include "widgets/frame_preview.h"
 
+#include <algorithm>
 #include <chrono>
-#include <memory>
 
 #include "imgui.h"
 #include "tester/archive_file.h"
@@ -10,10 +10,15 @@
 
 using tester::FrameRecord;
 
-FramePreview::FramePreview() : decoder_(std::make_unique<tester::FrameDecoder>()) {}
-FramePreview::~FramePreview() = default;  // task_ (declared after decoder_) waits for a running job first
+namespace {
+const char kHwPipeline[] = "HW: D3D11VA decode -> GPU copy -> shader YUV->RGB (no CPU copy)";
+const char kSwPipeline[] = "SW: CPU decode -> CPU YUV->RGB -> texture upload";
+}  // namespace
 
-void FramePreview::Show(const std::string& source, const std::vector<FrameRecord>& records, size_t index, bool hw_decode) {
+FramePreview::FramePreview() : decoder_(std::make_unique<tester::FrameDecoder>()) {}
+FramePreview::~FramePreview() = default;
+
+void FramePreview::Show(const std::string& source, const std::vector<FrameRecord>& records, size_t index) {
   if (index >= records.size())
     return;
   source_ = source;
@@ -27,19 +32,25 @@ void FramePreview::Show(const std::string& source, const std::vector<FrameRecord
   Job job;
   job.record = index;
   job.codec = record_->codec;
-  job.hw = hw_decode;
   for (size_t i : tester::DecodeChain(records, index))
     job.chain.push_back(records[i]);
   if (job.chain.empty()) {
-    decode_ok_ = false;
-    decode_status_ = "no I-frame before this frame in the current list - cannot decode";
+    status_kind_ = StatusKind::Error;
+    status_ = "no I-frame before this frame in the current list - cannot decode";
     return;
   }
   if (!tester::FrameDecoder::IsSupported(job.codec)) {
-    decode_ok_ = false;
-    decode_status_ = std::string("codec not supported by this FFmpeg build: ") + tester::CodecName(job.codec);
+    status_kind_ = StatusKind::Error;
+    status_ = std::string("codec not supported by this FFmpeg build: ") + tester::CodecName(job.codec);
     return;
   }
+  last_job_ = job;
+  Request(std::move(job));
+}
+
+void FramePreview::Request(Job job) {
+  job.hw = hw_mode_;
+  job.device = device_;
   if (task_.Busy())
     pending_ = std::move(job);
   else
@@ -47,38 +58,80 @@ void FramePreview::Show(const std::string& source, const std::vector<FrameRecord
 }
 
 void FramePreview::Launch(Job job) {
-  decode_status_ = "decoding " + std::to_string(job.chain.size()) + " packet(s)...";
-  decode_ok_ = true;
+  status_kind_ = StatusKind::Info;
+  status_ = std::string("decoding ") + std::to_string(job.chain.size()) + " packet(s) [" + (job.hw ? "HW" : "SW") + "]...";
   tester::FrameDecoder* decoder = decoder_.get();
   task_.Start([decoder, job = std::move(job)]() {
     Output out;
     out.record = job.record;
+    out.requested_hw = job.hw;
     out.chain_length = job.chain.size();
     const auto t0 = std::chrono::steady_clock::now();
     std::vector<tester::PacketView> packets;
     packets.reserve(job.chain.size());
     for (const auto& r : job.chain)
       packets.push_back({tester::PayloadData(r), tester::PayloadSize(r)});
-    decoder->SetHardwareEnabled(job.hw);
+    decoder->SetMode(job.hw ? tester::DecodeMode::Hardware : tester::DecodeMode::Software, job.device);
     out.ok = decoder->DecodeChain(job.codec, packets, out.image, out.message);
     out.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return out;
   });
 }
 
-void FramePreview::DrawWindow(ID3D11Device* device, bool* open) {
-  if (auto out = task_.TakeIfReady()) {
-    if (out->ok && texture_.Upload(device, out->image.bgra.data(), out->image.width, out->image.height)) {
-      decode_ok_ = out->message.empty();
-      decode_status_ = out->message.empty() ? "decoded" : out->message;
-      char info[256];
-      snprintf(info, sizeof(info), "record #%zu | %dx%d %s | %s | chain %zu | %.1f ms", out->record, out->image.width, out->image.height,
-               out->image.pixel_format.c_str(), out->image.hardware ? "HW (D3D11VA)" : "SW", out->chain_length, out->elapsed_ms);
-      image_info_ = info;
-    } else {
-      decode_ok_ = false;
-      decode_status_ = out->message.empty() ? "decode failed" : out->message;
+void FramePreview::HandleResult(Output& out, ID3D11Device* device, ID3D11DeviceContext* context) {
+  if (!out.ok) {
+    status_kind_ = StatusKind::Error;
+    status_ = out.message.empty() ? "decode failed" : out.message;
+    return;
+  }
+  const auto& img = out.image;
+  std::string err;
+  bool shown = false;
+  if (img.hardware) {
+    shown = converter_.Convert(device, context, img.gpu, err);
+    if (shown) {
+      showing_gpu_ = true;
+      texture_.Release();
     }
+  } else {
+    shown = texture_.Upload(device, img.bgra.data(), img.width, img.height);
+    if (shown) {
+      showing_gpu_ = false;
+      converter_.Release();
+    } else {
+      err = "texture upload failed";
+    }
+  }
+  if (!shown) {
+    status_kind_ = StatusKind::Error;
+    status_ = err;
+    return;
+  }
+
+  pipeline_ = img.hardware ? kHwPipeline : kSwPipeline;
+  if (!img.fallback_reason.empty()) {
+    status_kind_ = StatusKind::Warn;
+    status_ = "HW not available, shown with SW: " + img.fallback_reason;
+  } else if (!out.message.empty()) {
+    status_kind_ = StatusKind::Warn;
+    status_ = out.message;
+  } else {
+    status_kind_ = StatusKind::Ok;
+    status_ = img.hardware ? "decoded on GPU" : "decoded on CPU";
+  }
+  char info[256];
+  snprintf(info, sizeof(info), "record #%zu | %dx%d | %s | %s %s | chain %zu | decode %.1f ms", out.record, img.width, img.height,
+           img.pixel_format.c_str(), img.bt709 ? "BT.709" : "BT.601", img.full_range ? "full" : "limited", out.chain_length, out.elapsed_ms);
+  image_info_ = info;
+}
+
+void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context, bool& hw_mode, bool* open) {
+  device_ = device;
+  hw_mode_ = hw_mode;
+
+  if (auto out = task_.TakeIfReady()) {
+    HandleResult(*out, device, context);
+    // `out` (and its GPU surface reference) is released here, after the GPU copy.
     if (pending_) {
       Job next = std::move(*pending_);
       pending_.reset();
@@ -91,6 +144,25 @@ void FramePreview::DrawWindow(ID3D11Device* device, bool* open) {
     return;
   }
 
+  // ---- HW / SW selector ----
+  ImGui::TextUnformatted("Decode:");
+  ImGui::SameLine();
+  int mode = hw_mode ? 0 : 1;
+  bool changed = ImGui::RadioButton("HW (GPU only)", &mode, 0);
+  ImGui::SameLine();
+  changed |= ImGui::RadioButton("SW (CPU)", &mode, 1);
+  ui::HelpMarker("HW: D3D11VA decoding on the GPU, then the picture is copied and color-converted on the GPU by a "
+                 "pixel shader - no CPU copy.\nIf the codec/GPU has no D3D11VA support, the frame is decoded with SW "
+                 "and a warning is shown.\n\nSW: FFmpeg software decoding and CPU color conversion.");
+  ImGui::SameLine();
+  ImGui::Checkbox("Fit", &fit_);
+  if (changed) {
+    hw_mode = (mode == 0);
+    hw_mode_ = hw_mode;
+    if (last_job_)
+      Request(*last_job_);  // re-decode the current frame in the new mode
+  }
+
   if (!record_) {
     ImGui::TextDisabled("Select a record in 'Archive File' or 'Archive Reader'.");
     ImGui::End();
@@ -99,8 +171,6 @@ void FramePreview::DrawWindow(ID3D11Device* device, bool* open) {
 
   const FrameRecord& r = *record_;
   ImGui::Text("[%s] #%zu  %s", source_.c_str(), r.index, tester::KindName(r.kind));
-  ImGui::SameLine();
-  ImGui::Checkbox("Fit", &fit_);
   if (task_.Busy()) {
     ImGui::SameLine();
     ImGui::TextColored(ui::ColorWarn(), "decoding...");
@@ -108,20 +178,30 @@ void FramePreview::DrawWindow(ID3D11Device* device, bool* open) {
 
   if (ImGui::BeginTabBar("preview_tabs")) {
     if (ImGui::BeginTabItem("Picture")) {
-      ImGui::TextColored(decode_ok_ ? ui::ColorDim() : ui::ColorError(), "%s", decode_status_.c_str());
+      ImVec4 c = status_kind_ == StatusKind::Error ? ui::ColorError()
+                 : status_kind_ == StatusKind::Warn ? ui::ColorWarn()
+                 : status_kind_ == StatusKind::Ok   ? ui::ColorOk()
+                                                    : ui::ColorDim();
+      ImGui::TextColored(c, "%s", status_.c_str());
+      if (!pipeline_.empty())
+        ImGui::TextDisabled("%s", pipeline_.c_str());
       if (!image_info_.empty())
         ImGui::TextDisabled("%s", image_info_.c_str());
-      if (texture_.Valid()) {
+
+      void* tex_id = showing_gpu_ ? static_cast<void*>(converter_.Srv()) : texture_.Id();
+      const int tw = showing_gpu_ ? converter_.Width() : texture_.Width();
+      const int th = showing_gpu_ ? converter_.Height() : texture_.Height();
+      if (tex_id && tw > 0 && th > 0) {
         ImVec2 avail = ImGui::GetContentRegionAvail();
-        ImVec2 size(static_cast<float>(texture_.Width()), static_cast<float>(texture_.Height()));
-        if (fit_ && size.x > 0 && size.y > 0 && avail.x > 0 && avail.y > 0) {
+        ImVec2 size(static_cast<float>(tw), static_cast<float>(th));
+        if (fit_ && avail.x > 0 && avail.y > 0) {
           float scale = std::min(avail.x / size.x, avail.y / size.y);
           size = ImVec2(size.x * scale, size.y * scale);
           ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail.x - size.x) * 0.5f);
-          ImGui::Image(reinterpret_cast<ImTextureID>(texture_.Id()), size);
+          ImGui::Image(reinterpret_cast<ImTextureID>(tex_id), size);
         } else {
           ImGui::BeginChild("img_scroll", ImVec2(0, 0), ImGuiChildFlags_None, ImGuiWindowFlags_HorizontalScrollbar);
-          ImGui::Image(reinterpret_cast<ImTextureID>(texture_.Id()), size);
+          ImGui::Image(reinterpret_cast<ImTextureID>(tex_id), size);
           ImGui::EndChild();
         }
       }
@@ -144,6 +224,7 @@ void FramePreview::DrawWindow(ID3D11Device* device, bool* open) {
           row("Codec", tester::CodecName(r.codec));
           row("Frame type", tester::FrameTypeName(r.frame_type));
           row("Resolution", std::to_string(r.width) + "x" + std::to_string(r.height));
+          row("D3D11VA decoder", tester::FrameDecoder::HasD3D11VA(r.codec) ? "available" : "not available");
         }
         row("Packet size", std::to_string(r.packet_size));
         row("Payload size", std::to_string(tester::PayloadSize(r)));

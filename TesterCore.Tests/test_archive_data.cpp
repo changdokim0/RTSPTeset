@@ -10,11 +10,16 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
+#include <cmath>
+#include <iostream>
+
 #include "test_helpers.h"
 #include "tester/archive_analysis.h"
 #include "tester/archive_file.h"
 #include "tester/archive_reader_session.h"
 #include "tester/frame_decoder.h"
+#include "tester/gpu_yuv_converter.h"
 #include "tester/settings.h"
 #include "tester/time_util.h"
 
@@ -107,7 +112,7 @@ TEST(ArchiveFileData, DecodesLastFrameOfFirstGop) {
     chain.push_back({PayloadData(file.Records()[i]), PayloadSize(file.Records()[i])});
 
   FrameDecoder dec;
-  dec.SetHardwareEnabled(false);
+  dec.SetMode(DecodeMode::Software, nullptr);
   DecodedImage img;
   std::string err;
   ASSERT_TRUE(dec.DecodeChain(rec.codec, chain, img, err)) << err;
@@ -167,4 +172,72 @@ TEST(ArchiveReaderData, NearestFilesFound) {
   ArchiveReaderSession s(env.config);
   auto r = s.NearestFiles(env.time_ms, false, true);
   EXPECT_TRUE(r.ok) << r.message;
+}
+
+// HW path (D3D11VA + GPU shader) must produce the same picture as the SW path.
+TEST(ArchiveFileData, HardwarePipelineMatchesSoftware) {
+  REQUIRE_FILE_ENV(path);
+  ArchiveFile file;
+  ASSERT_TRUE(file.Load(path, Profile(), 0).ok);
+  auto rep = Analyze(file.Records());
+  ASSERT_FALSE(rep.gops.empty());
+  const size_t target = rep.gops.front().start_record;  // first I-frame
+  const auto& rec = file.Records()[target];
+  if (!FrameDecoder::HasD3D11VA(rec.codec))
+    GTEST_SKIP() << "no D3D11VA decoder for " << CodecName(rec.codec);
+
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION,
+                               &device, nullptr, &context)))
+    GTEST_SKIP() << "no hardware D3D11 device with video support";
+
+  std::vector<PacketView> chain;
+  for (size_t i : file.DecodeChain(target))
+    chain.push_back({PayloadData(file.Records()[i]), PayloadSize(file.Records()[i])});
+
+  std::vector<uint8_t> hw_pixels;
+  {
+    FrameDecoder hw;
+    hw.SetMode(DecodeMode::Hardware, device);
+    DecodedImage img;
+    std::string err;
+    ASSERT_TRUE(hw.DecodeChain(rec.codec, chain, img, err)) << err;
+    ASSERT_TRUE(img.fallback_reason.empty()) << "HW fell back to SW: " << img.fallback_reason;
+    ASSERT_TRUE(img.hardware);
+    ASSERT_NE(img.gpu.texture, nullptr);
+    EXPECT_TRUE(img.gpu.format == DXGI_FORMAT_NV12 || img.gpu.format == DXGI_FORMAT_P010);
+    EXPECT_EQ(img.width, rec.width);
+    EXPECT_EQ(img.height, rec.height);
+
+    GpuYuvConverter conv;
+    ASSERT_TRUE(conv.Convert(device, context, img.gpu, err)) << err;
+    ASSERT_TRUE(conv.ReadBack(device, context, hw_pixels));
+    EXPECT_EQ(conv.Width(), rec.width & ~1);
+  }
+
+  FrameDecoder sw;
+  sw.SetMode(DecodeMode::Software, nullptr);
+  DecodedImage simg;
+  std::string err;
+  ASSERT_TRUE(sw.DecodeChain(rec.codec, chain, simg, err)) << err;
+  ASSERT_FALSE(simg.hardware);
+
+  // Compare the overlapping area (HW output is cropped to even size).
+  const int w = std::min(simg.width, rec.width & ~1);
+  const int h = std::min(simg.height, rec.height & ~1);
+  const int hw_w = rec.width & ~1;
+  double sum = 0;
+  for (int y = 0; y < h; ++y)
+    for (int x = 0; x < w; ++x)
+      for (int c = 0; c < 3; ++c)
+        sum += std::abs(int(hw_pixels[(size_t(y) * hw_w + x) * 4 + c]) - int(simg.bgra[(size_t(y) * simg.width + x) * 4 + c]));
+  const double mean_abs_diff = sum / (double(w) * h * 3);
+  // Decoders and chroma filtering differ slightly; colors must match closely.
+  EXPECT_LT(mean_abs_diff, 4.0) << "mean |HW - SW| per channel";
+  RecordProperty("mean_abs_diff", std::to_string(mean_abs_diff));
+  std::cout << "  HW vs SW mean abs diff per channel: " << mean_abs_diff << "\n";
+
+  context->Release();
+  device->Release();
 }

@@ -32,7 +32,7 @@ void ArchiveFilePanel::StartLoad(AppContext& ctx, const std::string& path) {
 
 void ArchiveFilePanel::SelectRecord(AppContext& ctx, size_t index) {
   table_.Select(index);
-  ctx.preview.Show(Name(), file_->Records(), index, ctx.settings.archive.hw_decode);
+  ctx.preview.Show(Name(), file_->Records(), index);
 }
 
 void ArchiveFilePanel::Draw(AppContext& ctx) {
@@ -95,8 +95,6 @@ void ArchiveFilePanel::Draw(AppContext& ctx) {
       }
     }
     ImGui::SameLine();
-    ImGui::Checkbox("HW decode", &ctx.settings.archive.hw_decode);
-    ImGui::SameLine();
     {
       ui::DisabledScope d(file_->Empty());
       if (ImGui::Button("Export TSV...")) {
@@ -111,7 +109,7 @@ void ArchiveFilePanel::Draw(AppContext& ctx) {
     ImGui::Separator();
     if (table_.Draw("file_records", file_->Records())) {
       if (auto sel = table_.Selected())
-        ctx.preview.Show(Name(), file_->Records(), *sel, ctx.settings.archive.hw_decode);
+        ctx.preview.Show(Name(), file_->Records(), *sel);
     }
   }
   ImGui::End();

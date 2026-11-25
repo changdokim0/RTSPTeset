@@ -56,8 +56,13 @@ bool CreateDeviceD3D(HWND hwnd) {
 
   const D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0};
   D3D_FEATURE_LEVEL got;
-  HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_swap_chain,
-                                             &g_device, &got, &g_context);
+  // VIDEO_SUPPORT: the same device is shared with FFmpeg's D3D11VA decoder (HW preview).
+  const UINT flags = D3D11_CREATE_DEVICE_VIDEO_SUPPORT | D3D11_CREATE_DEVICE_BGRA_SUPPORT;
+  HRESULT hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags, levels, 2, D3D11_SDK_VERSION, &sd,
+                                             &g_swap_chain, &g_device, &got, &g_context);
+  if (FAILED(hr))  // driver without video support: plain device (HW preview falls back to SW)
+    hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_swap_chain,
+                                       &g_device, &got, &g_context);
   if (hr == DXGI_ERROR_UNSUPPORTED)  // no GPU: fall back to WARP
     hr = D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2, D3D11_SDK_VERSION, &sd, &g_swap_chain,
                                        &g_device, &got, &g_context);
@@ -147,7 +152,7 @@ int WINAPI wWinMain(HINSTANCE instance, HINSTANCE, PWSTR, int) {
   ImGui_ImplDX11_Init(g_device, g_context);
 
   {
-    App app(g_device);
+    App app(g_device, g_context);
     bool done = false;
     const float clear[4] = {0.10f, 0.10f, 0.11f, 1.0f};
     while (!done) {

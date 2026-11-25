@@ -20,7 +20,16 @@ struct YuvPlanes {
   int u_stride = 0;
   int v_stride = 0;
   bool full_range = false;  // JPEG range (yuvj420p)
+  bool bt709 = false;       // BT.709 matrix (HD); BT.601 otherwise
 };
+
+// Matrix for Y'CbCr -> R'G'B' on normalized [0,1] values (used by the GPU shader too).
+//   rgb = M * (yuv - offset)
+struct YuvMatrix {
+  float rows[3][3];
+  float offset[3];
+};
+YuvMatrix GetYuvMatrix(bool full_range, bool bt709);
 
 // Writes width*height*4 bytes (B,G,R,A) into `out`. Returns false on invalid input.
 bool ConvertToBgra(const YuvPlanes& in, std::vector<uint8_t>& out);
