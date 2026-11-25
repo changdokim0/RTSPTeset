@@ -14,6 +14,42 @@ namespace {
 constexpr double kSpeeds[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0};
 constexpr int kSpeedCount = static_cast<int>(sizeof(kSpeeds) / sizeof(kSpeeds[0]));
 const char* kSpeedLabels[] = {"1/8x", "1/4x", "1/2x", "1x", "2x", "4x", "8x", "16x"};
+enum class TransportIcon { Play, Reverse, Pause };
+
+// Transport button with a vector icon (no font glyphs needed). `on` highlights the running direction.
+bool IconButton(const char* id, TransportIcon icon, bool on) {
+  const float h = ImGui::GetFrameHeight();
+  const ImVec2 size(h * 1.6f, h);
+  if (on) {
+    ImGui::PushStyleColor(ImGuiCol_Button, IM_COL32(28, 110, 90, 255));
+    ImGui::PushStyleColor(ImGuiCol_ButtonHovered, IM_COL32(36, 140, 112, 255));
+    ImGui::PushStyleColor(ImGuiCol_ButtonActive, IM_COL32(44, 160, 128, 255));
+  }
+  const bool pressed = ImGui::Button(id, size);
+  if (on)
+    ImGui::PopStyleColor(3);
+  const ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
+  const ImVec2 c((a.x + b.x) * 0.5f, (a.y + b.y) * 0.5f);
+  const float r = h * 0.28f;  // icon half size
+  const ImU32 col = ImGui::GetColorU32(ImGuiCol_Text);  // dimmed automatically when disabled
+  ImDrawList* dl = ImGui::GetWindowDrawList();
+  switch (icon) {
+    case TransportIcon::Play:  // optical centre: shift right a little
+      dl->AddTriangleFilled(ImVec2(c.x - r * 0.75f, c.y - r), ImVec2(c.x - r * 0.75f, c.y + r), ImVec2(c.x + r, c.y), col);
+      break;
+    case TransportIcon::Reverse:
+      dl->AddTriangleFilled(ImVec2(c.x + r * 0.75f, c.y - r), ImVec2(c.x - r, c.y), ImVec2(c.x + r * 0.75f, c.y + r), col);
+      break;
+    case TransportIcon::Pause: {
+      const float w = r * 0.55f, gap = r * 0.35f;
+      dl->AddRectFilled(ImVec2(c.x - gap - w, c.y - r), ImVec2(c.x - gap, c.y + r), col, 1.5f);
+      dl->AddRectFilled(ImVec2(c.x + gap, c.y - r), ImVec2(c.x + gap + w, c.y + r), col, 1.5f);
+      break;
+    }
+  }
+  return pressed;
+}
+
 constexpr size_t kMaxLabelledBoxes = 16;  // more boxes than this: label only the one under the mouse
 constexpr double kGapJumpMs = 2000;  // forward: a recording gap larger than this is skipped instantly
 
@@ -274,13 +310,14 @@ void PlaybackView::DrawControls() {
   const bool can_play = shown_ms_ != 0;
   {
     ui::DisabledScope d(!can_play);
-    if (ImGui::Button(mode_ == Mode::Reverse ? "|| Pause##rev" : "<< Reverse"))
-      mode_ == Mode::Reverse ? Pause() : StartPlay(Mode::Reverse);
-    ImGui::SetItemTooltip("Reverse playback: GetPrevData returns a whole GOP, decoded in one pass and shown newest first");
+    const bool rev = mode_ == Mode::Reverse, fwd = mode_ == Mode::Forward;
+    if (IconButton("##reverse", rev ? TransportIcon::Pause : TransportIcon::Reverse, rev))
+      rev ? Pause() : StartPlay(Mode::Reverse);
+    ImGui::SetItemTooltip(rev ? "Pause" : "Reverse playback: GetPrevData returns a whole GOP, decoded in one pass and shown newest first");
     ImGui::SameLine();
-    if (ImGui::Button(mode_ == Mode::Forward ? "|| Pause##fwd" : "> Play"))
-      mode_ == Mode::Forward ? Pause() : StartPlay(Mode::Forward);
-    ImGui::SetItemTooltip("Forward playback: GetNextData one call at a time, every frame decoded once");
+    if (IconButton("##play", fwd ? TransportIcon::Pause : TransportIcon::Play, fwd))
+      fwd ? Pause() : StartPlay(Mode::Forward);
+    ImGui::SetItemTooltip(fwd ? "Pause" : "Play: GetNextData one call at a time, every frame decoded once");
     ImGui::SameLine();
     if (ImGui::Button("|< -1"))
       Step(false);
