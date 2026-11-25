@@ -31,6 +31,8 @@ class ArchiveReaderPanel : public Panel {
   using Op = std::function<tester::ReadResult(tester::ArchiveReaderSession&)>;
 
   void Run(AppContext& ctx, Op op);
+  // Wraps a read-from-current-position call: Seek to the timeline position first when it moved.
+  Op AtSharedPosition(AppContext& ctx, bool seek_next, Op read);
   void DrawConfig(AppContext& ctx, bool busy);
   void DrawOperations(AppContext& ctx, bool busy);
   void DrawHistory();
@@ -52,5 +54,6 @@ class ArchiveReaderPanel : public Panel {
   bool include_current_ = true;
   bool initialized_ = false;
   uint64_t cursor_version_ = 0;  // last timeline position copied into the Time field
+  uint64_t reader_version_ = 0;  // timeline position version this panel's reader was positioned at
   bool time_editing_ = false;
 };

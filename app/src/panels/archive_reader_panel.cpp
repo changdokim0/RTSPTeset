@@ -51,6 +51,25 @@ void ArchiveReaderPanel::Run(AppContext& ctx, Op op) {
   });
 }
 
+ArchiveReaderPanel::Op ArchiveReaderPanel::AtSharedPosition(AppContext& ctx, bool seek_next, Op read) {
+  // The timeline moved since this panel's reader was positioned (or it has none): position it at the
+  // timeline first, in the same call, so reads continue from what the picture shows.
+  const bool moved = ctx.playback.CursorVersion() != reader_version_;
+  const uint64_t t = ctx.playback.CursorMs();
+  if (t == 0 || (!moved && session_ && session_->HasReader()))
+    return read;
+  return [t, seek_next, read = std::move(read)](tester::ArchiveReaderSession& s) {
+    tester::ReadResult seek = s.Seek(t, seek_next);
+    if (!seek.ok) {
+      seek.operation = "(timeline position) " + seek.operation;
+      return seek;
+    }
+    tester::ReadResult r = read(s);
+    r.operation = "Seek " + std::string(seek_next ? "Next" : "Prev") + " (timeline) + " + r.operation;
+    return r;
+  };
+}
+
 void ArchiveReaderPanel::Draw(AppContext& ctx) {
   if (!initialized_) {
     drives_text_ = tester::JoinList(ctx.settings.archive.drives);
@@ -105,6 +124,8 @@ void ArchiveReaderPanel::Draw(AppContext& ctx) {
     }
     if (row)
       ShowRow(ctx, top, *row);
+    // This panel's reader and the shared position now agree (ShowRow moved the timeline to it).
+    reader_version_ = ctx.playback.CursorVersion();
   }
 
   if (!ImGui::Begin(Name(), &visible)) {
@@ -221,26 +242,29 @@ void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
   ImGui::InputInt("calls", &next_calls_, 0);
   next_calls_ = std::clamp(next_calls_, 1, 100000);
   ImGui::SameLine();
+  // Reads from the current position. When the timeline moved, the reader is first sought there.
   if (ImGui::Button("GetNextData"))
-    Run(ctx, [type = static_cast<tester::ReadDataType>(next_type_), c = next_calls_](auto& s) { return s.GetNext(type, c); });
+    Run(ctx, AtSharedPosition(ctx, true, [type = static_cast<tester::ReadDataType>(next_type_), c = next_calls_](auto& s) { return s.GetNext(type, c); }));
   ImGui::SameLine();
   if (ImGui::Button("GetPrevData"))
-    Run(ctx, [type = static_cast<tester::ReadDataType>(next_type_)](auto& s) { return s.GetPrev(type); });
+    Run(ctx, AtSharedPosition(ctx, false, [type = static_cast<tester::ReadDataType>(next_type_)](auto& s) { return s.GetPrev(type); }));
   ui::HelpMarker("GetPrevData: video is returned one GOP at a time.");
   ImGui::SameLine();
   ImGui::TextDisabled("|");
   ImGui::SameLine();
   if (ImGui::Button("GetStreamGop Full"))
-    Run(ctx, [](auto& s) { return s.GetGop(false); });
+    Run(ctx, AtSharedPosition(ctx, false, [](auto& s) { return s.GetGop(false); }));
   ImGui::SameLine();
   if (ImGui::Button("GetStreamGop Target"))
-    Run(ctx, [](auto& s) { return s.GetGop(true); });
+    Run(ctx, AtSharedPosition(ctx, false, [](auto& s) { return s.GetGop(true); }));
   ImGui::SameLine();
   if (ImGui::Button("GetStreamChunk Full"))
-    Run(ctx, [](auto& s) { return s.GetChunk(false); });
+    Run(ctx, AtSharedPosition(ctx, false, [](auto& s) { return s.GetChunk(false); }));
   ImGui::SameLine();
   if (ImGui::Button("GetStreamChunk Target"))
-    Run(ctx, [](auto& s) { return s.GetChunk(true); });
+    Run(ctx, AtSharedPosition(ctx, false, [](auto& s) { return s.GetChunk(true); }));
+  ui::HelpMarker("These read from the reader's current position. If the timeline moved since then, the reader is first\n"
+                 "sought to the timeline position (GetNextData: Seek Next, the others: Seek Prev), in the same call.");
 
   // ---- time range ----
   auto b = ui::TimeInput("Begin", begin_time_, 200.0f);
