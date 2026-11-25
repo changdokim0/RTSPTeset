@@ -1,6 +1,10 @@
 #include <gtest/gtest.h>
 
+#include <Windows.h>
+
+#include <cstdlib>
 #include <filesystem>
+#include <iostream>
 
 #include "tester/settings.h"
 
@@ -50,4 +54,30 @@ TEST(Settings, MissingFileKeepsDefaults) {
   Settings s;
   EXPECT_FALSE(s.Load(std::filesystem::temp_directory_path() / L"does_not_exist_rtsp_tester.ini"));
   EXPECT_EQ(s.rtsp.server_port, 8000);
+}
+
+TEST(Settings, DetectArchiveDrivesSkipsSystemAndNonFixed) {
+  const auto drives = DetectArchiveDrives();
+  char sys[16] = {};
+  size_t n = 0;
+  getenv_s(&n, sys, sizeof(sys), "SystemDrive");
+  const std::string system_drive = n > 1 ? sys : "C:";
+  for (const auto& d : drives) {
+    EXPECT_EQ(d.size(), 2u) << d;
+    EXPECT_NE(_stricmp(d.c_str(), system_drive.c_str()), 0) << "system drive included";
+    EXPECT_EQ(GetDriveTypeA((d + "\\").c_str()), static_cast<UINT>(DRIVE_FIXED)) << d;
+  }
+  std::cout << "  detected: " << JoinList(drives) << "\n";
+}
+
+TEST(Settings, EmptyDrivesGetDetectedDefault) {
+  auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_drives.ini";
+  std::filesystem::remove(path);
+  Settings a;
+  a.archive.drives.clear();
+  ASSERT_TRUE(a.Save(path));
+  Settings b;
+  b.Load(path);
+  EXPECT_EQ(b.archive.drives, DetectArchiveDrives());
+  std::filesystem::remove(path);
 }

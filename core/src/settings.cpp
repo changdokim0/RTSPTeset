@@ -71,8 +71,10 @@ std::filesystem::path Settings::DefaultPath() {
 }
 
 bool Settings::Load(const std::filesystem::path& path) {
-  if (!std::filesystem::exists(path))
+  if (!std::filesystem::exists(path)) {
+    ApplyRuntimeDefaults();
     return false;
+  }
   IniFile ini(path);
   Settings d;  // defaults
 
@@ -101,6 +103,7 @@ bool Settings::Load(const std::filesystem::path& path) {
   rtsp.timeout_sec = static_cast<int>(ini.GetInt(L"rtsp", L"timeout_sec", d.rtsp.timeout_sec));
   rtsp.user = ini.Get(L"rtsp", L"user", d.rtsp.user);
   rtsp.password_env = ini.Get(L"rtsp", L"password_env", d.rtsp.password_env);
+  ApplyRuntimeDefaults();
   return true;
 }
 
@@ -132,6 +135,34 @@ bool Settings::Save(const std::filesystem::path& path) const {
   ok &= ini.Set(L"rtsp", L"user", rtsp.user);
   ok &= ini.Set(L"rtsp", L"password_env", rtsp.password_env);
   return ok;
+}
+
+}  // namespace tester
+
+namespace tester {
+
+std::vector<std::string> DetectArchiveDrives() {
+  wchar_t sys[MAX_PATH] = {};
+  DWORD n = GetEnvironmentVariableW(L"SystemDrive", sys, MAX_PATH);
+  std::wstring system_drive = (n > 0 && n < MAX_PATH) ? std::wstring(sys, n) : L"C:";
+  std::vector<std::string> drives;
+  const DWORD mask = GetLogicalDrives();
+  for (int i = 0; i < 26; ++i) {
+    if (!(mask & (1u << i)))
+      continue;
+    const std::wstring letter = std::wstring(1, static_cast<wchar_t>(L'A' + i)) + L":";
+    if (_wcsicmp(letter.c_str(), system_drive.c_str()) == 0)
+      continue;
+    if (GetDriveTypeW((letter + L"\\").c_str()) != DRIVE_FIXED)
+      continue;  // skip removable, network, CD/DVD, RAM disks
+    drives.push_back(WideToUtf8(letter));
+  }
+  return drives;
+}
+
+void Settings::ApplyRuntimeDefaults() {
+  if (archive.drives.empty())
+    archive.drives = DetectArchiveDrives();
 }
 
 }  // namespace tester

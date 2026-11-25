@@ -50,9 +50,15 @@ struct Settings {
   RtspSettings rtsp;
 
   static std::filesystem::path DefaultPath();  // <exe dir>\settings.ini
+  // Loads saved values; settings that are still empty get runtime defaults (archive drives).
   bool Load(const std::filesystem::path& path);
+  void ApplyRuntimeDefaults();
   bool Save(const std::filesystem::path& path) const;
 };
+
+// Local fixed drives except the system drive (e.g. {"D:", "E:"}). Removable and network drives are
+// left out: ArchiveManager searches every drive on each seek, and an offline share would stall it.
+std::vector<std::string> DetectArchiveDrives();
 
 std::vector<std::string> SplitList(const std::string& text, char sep = ',');
 std::string JoinList(const std::vector<std::string>& items, char sep = ',');

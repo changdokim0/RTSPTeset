@@ -130,7 +130,14 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   ImGui::SetNextItemWidth(200);
   if (ImGui::InputTextWithHint("Drives", "E:,F:", &drives_text_))
     a.drives = tester::SplitList(drives_text_);
-  ui::HelpMarker("ArchiveManager::AddDevice() per drive. Read-only use: no recording session is created, so nothing is written or deleted.");
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Detect")) {
+    a.drives = tester::DetectArchiveDrives();
+    drives_text_ = tester::JoinList(a.drives);
+  }
+  ImGui::SetItemTooltip("All local fixed drives except the system drive (removable and network drives are skipped)");
+  ui::HelpMarker("ArchiveManager::AddDevice() per drive. Read-only use: no recording session is created, so nothing is written or deleted.\n"
+                 "Default (empty setting): all local fixed drives except the system drive.");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(320);
   ImGui::InputTextWithHint("Channel / session id", "uuid", &a.channel_id);
