@@ -77,7 +77,6 @@ x64/Release/*.pdb
 x64/Release/*.lib
 
 RTSP/x64
-RTSPTester1/
 lib/Debug/RTSPClientd*
 lib/Release/RTSPClientd*
 # --- RTSPTester local/generated files ---
