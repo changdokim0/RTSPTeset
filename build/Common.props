@@ -14,6 +14,9 @@
       <WarningLevel>Level3</WarningLevel>
       <SDLCheck>true</SDLCheck>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
+      <!-- 4251/4275: DLL-interface warnings from archive_manager/blaze_logger headers (dllexport via *_EXPORTS);
+           meaningless here because everything is linked statically into one module. -->
+      <DisableSpecificWarnings>4251;4275;%(DisableSpecificWarnings)</DisableSpecificWarnings>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
       <!-- *_EXPORTS: archive_define.h / blaze_logger.h declare dllimport otherwise, but here the sources are
            compiled into the tester statically. With ARCHIVE_MANAGER_EXPORTS the upstream archive_manager can be

@@ -6,6 +6,7 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <typeinfo>
 
 #include "archive_manager.h"
 #include "blaze_logger.h"
@@ -136,7 +137,7 @@ void ArchiveReaderSession::FillPosition(ReadResult& r) const {
   r.current_file = reader_->FileName();
 }
 
-ReadResult ArchiveReaderSession::Seek(uint64_t time_ms, bool next) {
+ReadResult ArchiveReaderSession::SeekImpl(uint64_t time_ms, bool next) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("Seek ") + (next ? "Next " : "Prev ") + std::to_string(time_ms);
@@ -151,7 +152,7 @@ ReadResult ArchiveReaderSession::Seek(uint64_t time_ms, bool next) {
   return r;
 }
 
-ReadResult ArchiveReaderSession::GetNext(ReadDataType type, int calls) {
+ReadResult ArchiveReaderSession::GetNextImpl(ReadDataType type, int calls) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("GetNextData ") + ReadDataTypeName(type) + " x" + std::to_string(calls);
@@ -174,7 +175,7 @@ ReadResult ArchiveReaderSession::GetNext(ReadDataType type, int calls) {
   return r;
 }
 
-ReadResult ArchiveReaderSession::GetPrev(ReadDataType type) {
+ReadResult ArchiveReaderSession::GetPrevImpl(ReadDataType type) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("GetPrevData ") + ReadDataTypeName(type);
@@ -201,7 +202,7 @@ ReadResult ArchiveReaderSession::GetPrev(ReadDataType type) {
   return r;
 }
 
-ReadResult ArchiveReaderSession::GetGop(bool target_only) {
+ReadResult ArchiveReaderSession::GetGopImpl(bool target_only) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("GetStreamGop ") + (target_only ? "Target" : "Full");
@@ -223,7 +224,7 @@ ReadResult ArchiveReaderSession::GetGop(bool target_only) {
   return r;
 }
 
-ReadResult ArchiveReaderSession::GetChunk(bool target_only) {
+ReadResult ArchiveReaderSession::GetChunkImpl(bool target_only) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("GetStreamChunk ") + (target_only ? "Target" : "Full");
@@ -245,9 +246,9 @@ ReadResult ArchiveReaderSession::GetChunk(bool target_only) {
   return r;
 }
 
-ReadResult ArchiveReaderSession::SeekAndRead(uint64_t time_ms, bool next, size_t max_frames) {
+ReadResult ArchiveReaderSession::SeekAndReadImpl(uint64_t time_ms, bool next, size_t max_frames) {
   Stopwatch sw;
-  ReadResult r = Seek(time_ms, next);
+  ReadResult r = SeekImpl(time_ms, next);
   r.operation = std::string("Seek+Read ") + (next ? "Next " : "Prev ") + std::to_string(time_ms) + " max " + std::to_string(max_frames);
   if (!r.ok) {
     r.elapsed_ms = sw.ElapsedMs();
@@ -273,7 +274,7 @@ ReadResult ArchiveReaderSession::SeekAndRead(uint64_t time_ms, bool next, size_t
   return r;
 }
 
-ReadResult ArchiveReaderSession::RecordTime(uint64_t begin_ms, uint64_t end_ms) {
+ReadResult ArchiveReaderSession::RecordTimeImpl(uint64_t begin_ms, uint64_t end_ms) {
   Stopwatch sw;
   ReadResult r;
   r.operation = "GetRecordTime " + std::to_string(begin_ms) + " ~ " + std::to_string(end_ms);
@@ -291,7 +292,7 @@ ReadResult ArchiveReaderSession::RecordTime(uint64_t begin_ms, uint64_t end_ms) 
   return r;
 }
 
-ReadResult ArchiveReaderSession::ArchiveSize(uint64_t begin_ms, uint64_t end_ms) {
+ReadResult ArchiveReaderSession::ArchiveSizeImpl(uint64_t begin_ms, uint64_t end_ms) {
   Stopwatch sw;
   ReadResult r;
   r.operation = "GetArchiveSize " + std::to_string(begin_ms) + " ~ " + std::to_string(end_ms) + " " + MediaProfile(config_.profile).ToString();
@@ -308,7 +309,7 @@ ReadResult ArchiveReaderSession::ArchiveSize(uint64_t begin_ms, uint64_t end_ms)
   return r;
 }
 
-ReadResult ArchiveReaderSession::OpenFile(const std::string& utf8_path, uint64_t time_ms) {
+ReadResult ArchiveReaderSession::OpenFileImpl(const std::string& utf8_path, uint64_t time_ms) {
   Stopwatch sw;
   ReadResult r;
   r.operation = "OpenFile " + utf8_path;
@@ -332,7 +333,7 @@ ReadResult ArchiveReaderSession::OpenFile(const std::string& utf8_path, uint64_t
   return r;
 }
 
-ReadResult ArchiveReaderSession::NearestFiles(uint64_t time_ms, bool next, bool include_current) {
+ReadResult ArchiveReaderSession::NearestFilesImpl(uint64_t time_ms, bool next, bool include_current) {
   Stopwatch sw;
   ReadResult r;
   r.operation = std::string("FileSearcher::GetNearestFileNames ") + (next ? "Next " : "Prev ") + std::to_string(time_ms);
@@ -349,6 +350,66 @@ ReadResult ArchiveReaderSession::NearestFiles(uint64_t time_ms, bool next, bool 
   r.message = std::to_string(r.files.size()) + " file(s) on " + std::to_string(config_.drives.size()) + " drive(s)";
   r.elapsed_ms = sw.ElapsedMs();
   return r;
+}
+
+}  // namespace tester
+
+// ---- Public API: every call is guarded so an exception thrown inside archive_manager becomes a
+// failed result (with the exception text) instead of escaping to the caller / UI thread. ----
+namespace tester {
+
+namespace {
+template <typename F>
+ReadResult Guard(const std::string& operation, F&& fn) {
+  std::string what;
+  try {
+    return fn();
+  } catch (const std::exception& e) {
+    what = std::string(typeid(e).name()) + ": " + e.what();
+  } catch (...) {
+    what = "unknown (non-std) exception";
+  }
+  ReadResult r;
+  r.operation = operation;
+  r.ok = false;
+  r.exception = what;
+  r.message = "EXCEPTION thrown by archive_manager - " + what;
+  BLAZE_LOG_ERROR("[Tester] {} threw: {}", operation, what);
+  return r;
+}
+std::string Ms(uint64_t v) { return std::to_string(v); }
+}  // namespace
+
+ReadResult ArchiveReaderSession::Seek(uint64_t time_ms, bool next) {
+  return Guard(std::string("Seek ") + (next ? "Next " : "Prev ") + Ms(time_ms), [&] { return SeekImpl(time_ms, next); });
+}
+ReadResult ArchiveReaderSession::GetNext(ReadDataType type, int calls) {
+  return Guard(std::string("GetNextData ") + ReadDataTypeName(type), [&] { return GetNextImpl(type, calls); });
+}
+ReadResult ArchiveReaderSession::GetPrev(ReadDataType type) {
+  return Guard(std::string("GetPrevData ") + ReadDataTypeName(type), [&] { return GetPrevImpl(type); });
+}
+ReadResult ArchiveReaderSession::GetGop(bool target_only) {
+  return Guard(std::string("GetStreamGop ") + (target_only ? "Target" : "Full"), [&] { return GetGopImpl(target_only); });
+}
+ReadResult ArchiveReaderSession::GetChunk(bool target_only) {
+  return Guard(std::string("GetStreamChunk ") + (target_only ? "Target" : "Full"), [&] { return GetChunkImpl(target_only); });
+}
+ReadResult ArchiveReaderSession::SeekAndRead(uint64_t time_ms, bool next, size_t max_frames) {
+  return Guard(std::string("Seek+Read ") + (next ? "Next " : "Prev ") + Ms(time_ms), [&] { return SeekAndReadImpl(time_ms, next, max_frames); });
+}
+ReadResult ArchiveReaderSession::RecordTime(uint64_t begin_ms, uint64_t end_ms) {
+  return Guard("GetRecordTime " + Ms(begin_ms) + " ~ " + Ms(end_ms), [&] { return RecordTimeImpl(begin_ms, end_ms); });
+}
+ReadResult ArchiveReaderSession::ArchiveSize(uint64_t begin_ms, uint64_t end_ms) {
+  return Guard("GetArchiveSize " + Ms(begin_ms) + " ~ " + Ms(end_ms), [&] { return ArchiveSizeImpl(begin_ms, end_ms); });
+}
+ReadResult ArchiveReaderSession::OpenFile(const std::string& utf8_path, uint64_t time_ms) {
+  return Guard("OpenFile " + utf8_path, [&] { return OpenFileImpl(utf8_path, time_ms); });
+}
+ReadResult ArchiveReaderSession::NearestFiles(uint64_t time_ms, bool next, bool include_current) {
+  return Guard(std::string("FileSearcher::GetNearestFileNames ") + (next ? "Next " : "Prev ") + Ms(time_ms),
+               [&] { return NearestFilesImpl(time_ms, next, include_current); });
 }
 
 }  // namespace tester

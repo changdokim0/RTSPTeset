@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <typeinfo>
 
 #include "reader_object.h"
 #include "tester/time_util.h"
@@ -32,7 +33,7 @@ std::vector<size_t> DecodeChain(const std::vector<FrameRecord>& records, size_t 
   return chain;
 }
 
-FileLoadResult ArchiveFile::Load(const std::string& utf8_path, int profile, uint64_t max_records) {
+FileLoadResult ArchiveFile::LoadImpl(const std::string& utf8_path, int profile, uint64_t max_records) {
   FileLoadResult result;
   const auto t0 = std::chrono::steady_clock::now();
   records_.clear();
@@ -96,6 +97,26 @@ std::optional<size_t> ArchiveFile::FindNearest(uint64_t epoch_ms) const {
     }
   }
   return best;
+}
+
+}  // namespace tester
+
+namespace tester {
+
+FileLoadResult ArchiveFile::Load(const std::string& utf8_path, int profile, uint64_t max_records) {
+  std::string what;
+  try {
+    return LoadImpl(utf8_path, profile, max_records);
+  } catch (const std::exception& e) {
+    what = std::string(typeid(e).name()) + ": " + e.what();
+  } catch (...) {
+    what = "unknown (non-std) exception";
+  }
+  FileLoadResult r;
+  r.ok = false;
+  r.message = "EXCEPTION thrown by archive_manager - " + what;
+  r.truncated = !records_.empty();  // records read before the exception are kept
+  return r;
 }
 
 }  // namespace tester

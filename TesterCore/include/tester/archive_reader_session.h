@@ -6,6 +6,7 @@
 // ArchiveManager is a process-wide singleton, so all sessions share its save path and drives;
 // a session (re)applies its configuration to the singleton before each call.
 // Not thread-safe: run one operation at a time (the UI does this on a worker thread).
+// No method throws: exceptions from archive_manager are reported in ReadResult::exception.
 
 #include <cstdint>
 #include <memory>
@@ -58,6 +59,9 @@ struct ReadResult {
   std::string current_file;
   uint64_t size_bytes = 0;    // GetArchiveSize
   uint64_t recording_ms = 0;  // GetArchiveSize
+  // Set when archive_manager threw instead of returning a failure (type: what()).
+  // The call is reported as failed; the exception never escapes the session.
+  std::string exception;
 };
 
 class ArchiveReaderSession {
@@ -95,6 +99,18 @@ class ArchiveReaderSession {
   unsigned char cseq_ = 0;
 
   void FillPosition(ReadResult& r) const;
+
+  // Unguarded implementations; the public methods wrap them and turn exceptions into results.
+  ReadResult SeekImpl(uint64_t time_ms, bool next);
+  ReadResult GetNextImpl(ReadDataType type, int calls);
+  ReadResult GetPrevImpl(ReadDataType type);
+  ReadResult GetGopImpl(bool target_only);
+  ReadResult GetChunkImpl(bool target_only);
+  ReadResult SeekAndReadImpl(uint64_t time_ms, bool next, size_t max_frames);
+  ReadResult RecordTimeImpl(uint64_t begin_ms, uint64_t end_ms);
+  ReadResult ArchiveSizeImpl(uint64_t begin_ms, uint64_t end_ms);
+  ReadResult OpenFileImpl(const std::string& utf8_path, uint64_t time_ms);
+  ReadResult NearestFilesImpl(uint64_t time_ms, bool next, bool include_current);
 };
 
 // Joins ArchiveManager's worker threads (ArchiveManager::Destroy) if it was used. Call once at exit.

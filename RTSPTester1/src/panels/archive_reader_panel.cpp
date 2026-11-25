@@ -27,7 +27,19 @@ void ArchiveReaderPanel::Run(AppContext& ctx, Op op) {
   }
   ctx.SaveSettings();
   auto session = session_;
-  task_.Start([session, op = std::move(op)]() { return op(*session); });
+  task_.Start([session, op = std::move(op)]() {
+    // The session already converts archive_manager exceptions into results; this is a last guard so
+    // nothing is rethrown on the UI thread by future::get().
+    try {
+      return op(*session);
+    } catch (const std::exception& e) {
+      tester::ReadResult r;
+      r.operation = "(operation)";
+      r.exception = e.what();
+      r.message = std::string("EXCEPTION - ") + e.what();
+      return r;
+    }
+  });
 }
 
 void ArchiveReaderPanel::Draw(AppContext& ctx) {
@@ -224,7 +236,7 @@ void ArchiveReaderPanel::DrawHistory() {
     ImGui::PushID(i);
     ImGui::PushStyleColor(ImGuiCol_Text, r.ok ? ui::ColorOk() : ui::ColorError());
     char label[512];
-    snprintf(label, sizeof(label), "%s  %s (%.1f ms)", r.ok ? "OK" : "FAIL", r.operation.c_str(), r.elapsed_ms);
+    snprintf(label, sizeof(label), "%s  %s (%.1f ms)", !r.exception.empty() ? "EXCEPTION" : r.ok ? "OK" : "FAIL", r.operation.c_str(), r.elapsed_ms);
     if (ImGui::Selectable(label, selected_entry_ == i)) {
       selected_entry_ = i;
       table_.Reset();

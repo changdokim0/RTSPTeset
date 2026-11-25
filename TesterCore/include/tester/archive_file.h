@@ -22,6 +22,7 @@ struct FileLoadResult {
 class ArchiveFile {
  public:
   // `utf8_path` may contain non-ASCII characters. `profile` is a MediaProfile::EProfile value.
+  // Never throws: an exception from archive_manager is reported in the result message.
   FileLoadResult Load(const std::string& utf8_path, int profile, uint64_t max_records);
 
   const std::string& Path() const { return path_; }
@@ -36,6 +37,8 @@ class ArchiveFile {
   std::optional<size_t> FindNearest(uint64_t epoch_ms) const;
 
  private:
+  FileLoadResult LoadImpl(const std::string& utf8_path, int profile, uint64_t max_records);  // may throw (archive_manager)
+
   std::string path_;
   std::vector<FrameRecord> records_;
 };

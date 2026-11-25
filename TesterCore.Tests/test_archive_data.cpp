@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <cmath>
 #include <iostream>
+#include <typeinfo>
 
 #include "test_helpers.h"
 #include "tester/archive_analysis.h"
@@ -311,4 +312,38 @@ TEST(ArchiveFileData, MetaPayloadsPrettyPrint) {
     GTEST_SKIP() << "file has no metadata records";
   EXPECT_GT(structured, 0u) << meta << " meta records, none recognized as XML/JSON";
   std::cout << "  meta records: " << meta << ", XML/JSON: " << structured << "\n--- sample ---\n" << sample << "\n--------------\n";
+}
+
+// Every read call must report failure instead of throwing, also after a failed Seek or with
+// a wrong configuration (the UI runs these on a worker thread).
+// The session never lets an exception escape (checked here too); an exception thrown inside
+// archive_manager is reported in ReadResult::exception and fails this test as a module finding.
+TEST(ArchiveReaderData, NoCallThrowsEvenAfterFailedSeek) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  auto run = [](const char* name, auto&& fn) {
+    try {
+      ReadResult r = fn();
+      std::cout << "  " << name << ": ok=" << r.ok << " " << r.message << "\n";
+      EXPECT_TRUE(r.exception.empty()) << "archive_manager threw inside " << name << ": " << r.exception;
+    } catch (const std::exception& e) {
+      ADD_FAILURE() << "session let an exception escape from " << name << ": " << typeid(e).name() << ": " << e.what();
+    } catch (...) {
+      ADD_FAILURE() << "session let a non-std exception escape from " << name;
+    }
+  };
+  const uint64_t t = env.time_ms;
+  run("Seek prev", [&] { return s.Seek(t, false); });
+  run("GetNextData", [&] { return s.GetNext(ReadDataType::All, 3); });
+  run("GetPrevData", [&] { return s.GetPrev(ReadDataType::Video); });
+  run("GetStreamGop", [&] { return s.GetGop(false); });
+  run("GetStreamChunk", [&] { return s.GetChunk(true); });
+  run("Seek next", [&] { return s.Seek(t, true); });
+  run("GetNextData", [&] { return s.GetNext(ReadDataType::Video, 3); });
+  run("GetPrevData", [&] { return s.GetPrev(ReadDataType::All); });
+  run("Seek+Read", [&] { return s.SeekAndRead(t, true, 30); });
+  run("GetRecordTime", [&] { return s.RecordTime(t - 3600000, t + 3600000); });
+  run("GetArchiveSize", [&] { return s.ArchiveSize(t - 60000, t + 60000); });
+  run("NearestFiles", [&] { return s.NearestFiles(t, false, true); });
+  run("OpenFile(missing)", [&] { return s.OpenFile("Z:/no/such/file.dat", t); });
 }

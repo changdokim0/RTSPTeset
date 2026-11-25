@@ -133,8 +133,12 @@ void RtspPanel::Draw(AppContext& ctx) {
     if (ImGui::Button("Stop", ImVec2(120, 0))) {
       auto test = test_;
       stop_task_.Start([test]() {
-        test->Stop();
-        return true;
+        try {
+          test->Stop();
+          return true;
+        } catch (...) {  // never let a worker exception reach the UI thread
+          return false;
+        }
       });
     }
   }

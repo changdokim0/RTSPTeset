@@ -72,8 +72,16 @@ void FramePreview::Launch(Job job) {
     packets.reserve(job.chain.size());
     for (const auto& r : job.chain)
       packets.push_back({tester::PayloadData(r), tester::PayloadSize(r)});
-    decoder->SetMode(job.hw ? tester::DecodeMode::Hardware : tester::DecodeMode::Software, job.device);
-    out.ok = decoder->DecodeChain(job.codec, packets, out.image, out.message);
+    try {
+      decoder->SetMode(job.hw ? tester::DecodeMode::Hardware : tester::DecodeMode::Software, job.device);
+      out.ok = decoder->DecodeChain(job.codec, packets, out.image, out.message);
+    } catch (const std::exception& e) {  // never let a worker exception reach the UI thread
+      out.ok = false;
+      out.message = std::string("exception while decoding: ") + e.what();
+    } catch (...) {
+      out.ok = false;
+      out.message = "unknown exception while decoding";
+    }
     out.elapsed_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     return out;
   });
