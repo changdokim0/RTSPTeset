@@ -14,6 +14,21 @@
     <Filter Include="Module Under Test (read-only)\archive_manager">
       <UniqueIdentifier>{CF068922-5789-699E-8474-C39A9DD3CAD2}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Module Under Test (read-only)\archive_manager\includes">
+      <UniqueIdentifier>{363E1303-B18C-162B-44BB-22C0A01094B4}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Module Under Test (read-only)\archive_manager\modules">
+      <UniqueIdentifier>{A9EB98E2-3BBA-7F20-B554-746E2871673C}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Module Under Test (read-only)\archive_manager\modules\includes">
+      <UniqueIdentifier>{CCC77C4A-B48B-FEF0-5915-6F81B17B0CFE}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Module Under Test (read-only)\archive_manager\osal">
+      <UniqueIdentifier>{9E78A52F-80C6-FA63-5D4C-6BADB9561EFE}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="Module Under Test (read-only)\archive_manager\osal\includes">
+      <UniqueIdentifier>{690B2BD2-DBB8-2841-E1D9-BC4B5FA141BA}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Module Under Test (read-only)\blaze_logger">
       <UniqueIdentifier>{30CDD60A-16E5-75CF-4D62-A98746DF48A7}</UniqueIdentifier>
     </Filter>
@@ -50,10 +65,10 @@
       <Filter>Module Under Test (read-only)\archive_manager</Filter>
     </ClCompile>
     <ClCompile Include="..\modules\archive_manager\modules\*.cc">
-      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
     </ClCompile>
     <ClCompile Include="..\modules\archive_manager\osal\*.cc">
-      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+      <Filter>Module Under Test (read-only)\archive_manager\osal</Filter>
     </ClCompile>
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
@@ -103,13 +118,13 @@
       <Filter>Decode</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\archive_manager\includes\*.h">
-      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+      <Filter>Module Under Test (read-only)\archive_manager\includes</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\archive_manager\modules\includes\*.h">
-      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\archive_manager\osal\includes\*.h">
-      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+      <Filter>Module Under Test (read-only)\archive_manager\osal\includes</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\blaze_logger\blaze_logger.h">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
@@ -135,5 +150,10 @@
     <ClInclude Include="include\tester\time_util.h">
       <Filter>Util</Filter>
     </ClInclude>
+  </ItemGroup>
+  <ItemGroup>
+    <None Include="..\modules\archive_manager\CMakeLists.txt">
+      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+    </None>
   </ItemGroup>
 </Project>

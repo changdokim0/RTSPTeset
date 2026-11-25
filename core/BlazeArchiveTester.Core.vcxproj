@@ -82,6 +82,7 @@
     <ClInclude Include="..\modules\archive_manager\includes\*.h" />
     <ClInclude Include="..\modules\archive_manager\modules\includes\*.h" />
     <ClInclude Include="..\modules\archive_manager\osal\includes\*.h" />
+    <None Include="..\modules\archive_manager\CMakeLists.txt" />
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc" />
     <ClInclude Include="..\modules\blaze_logger\blaze_logger.h" />
   </ItemGroup>

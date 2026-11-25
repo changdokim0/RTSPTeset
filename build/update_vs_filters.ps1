@@ -30,8 +30,8 @@ $projects = @(
   @{
     Path  = 'core\BlazeArchiveTester.Core.vcxproj'
     Rules = @(
-      @{ Match = '^\.\.\\modules\\archive_manager\\'; Filter = 'Module Under Test (read-only)\archive_manager' }
-      @{ Match = '^\.\.\\modules\\blaze_logger\\';    Filter = 'Module Under Test (read-only)\blaze_logger' }
+      # Mirror: the folder layout under ..\modules\ is shown as-is (archive_manager\modules\includes, ...).
+      @{ Match = '^\.\.\\modules\\'; Filter = 'Module Under Test (read-only)'; Mirror = '..\modules\' }
     ) + ($coreGroups.Keys | Sort-Object | ForEach-Object {
         $names = ($coreGroups[$_] | ForEach-Object { [regex]::Escape($_) }) -join '|'
         @{ Match = "\\($names)\.(h|cpp)$"; Filter = $_ }
@@ -69,7 +69,15 @@ foreach ($p in $projects) {
       $include = $node.GetAttribute('Include')
       $filter = $null
       foreach ($r in $p.Rules) {
-        if ($include -match $r.Match) { $filter = $r.Filter; break }
+        if ($include -match $r.Match) {
+          $filter = $r.Filter
+          if ($r.Mirror) {
+            # Append the item's folder relative to the mirror base (wildcards like dir\*.cc keep "dir").
+            $rel = Split-Path -Parent $include.Substring($r.Mirror.Length)
+            if ($rel) { $filter = "$filter\$rel" }
+          }
+          break
+        }
       }
       $entries += [pscustomobject]@{ Type = $type; Include = $include; Filter = $filter }
     }
