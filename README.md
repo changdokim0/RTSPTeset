@@ -35,7 +35,17 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
   - **HW (GPU only)**: D3D11VA decoding on the app's D3D11 device. The decoder surface is copied on the GPU and converted from NV12/P010 to RGB by a pixel shader, so it never goes through CPU memory. If the codec or GPU has no D3D11VA support, the frame is decoded with SW and a warning says so.
   - **SW (CPU)**: FFmpeg software decoding and CPU color conversion.
 
-  Both pipelines pick BT.601 or BT.709 and limited or full range from the stream. Tabs show details, payload text (for metadata), and a hex dump.
+  Both pipelines pick BT.601 or BT.709 and limited or full range from the stream. The tabs show:
+  - **Details**: the record's fields.
+  - **Payload text**: metadata as text. The **정렬** button re-indents XML/JSON with tabs.
+  - **Hex**: a hex viewer with Offset | Hex | ASCII columns that shows the whole payload. You can:
+    - select with the mouse or keyboard
+    - search by hex bytes or text, with every match highlighted
+    - go to an offset
+    - copy as hex, ASCII or a C array
+    - read u8/u16/u32 values at the cursor
+
+    **별도 창으로** opens the hex viewer in its own dockable window.
 - **File Analysis**: checks the loaded file for errors and warnings, such as:
   - timestamps going backwards
   - duplicate timestamps

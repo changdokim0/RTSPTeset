@@ -25,7 +25,7 @@ void FramePreview::Show(const std::string& source, const std::vector<FrameRecord
   record_ = records[index];
   payload_text_ = record_->kind == tester::RecordKind::Meta ? tester::PayloadText(*record_) : std::string();
   payload_pretty_ = tester::PrettyFormat(payload_text_, &payload_kind_);
-  hex_ = tester::HexDump(tester::PayloadData(*record_), tester::PayloadSize(*record_));
+  hex_view_.SetData(tester::PayloadData(*record_), tester::PayloadSize(*record_));
 
   if (!record_->IsVideo())
     return;  // keep the last picture; details show the selected record
@@ -256,14 +256,29 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Hex")) {
-      if (ImGui::Button("Copy"))
-        ImGui::SetClipboardText(hex_.c_str());
-      ImGui::BeginChild("hex", ImVec2(0, 0), ImGuiChildFlags_Borders, ImGuiWindowFlags_HorizontalScrollbar);
-      ImGui::TextUnformatted(hex_.c_str());
-      ImGui::EndChild();
+      if (hex_window_) {
+        ImGui::TextDisabled("Shown in the 'Hex Viewer' window.");
+        if (ImGui::Button("탭으로 되돌리기"))
+          hex_window_ = false;
+      } else {
+        if (ImGui::SmallButton("별도 창으로"))
+          hex_window_ = true;
+        ImGui::SetItemTooltip("Open the hex viewer in its own dockable window");
+        hex_view_.Draw("hex_tab");
+      }
       ImGui::EndTabItem();
     }
     ImGui::EndTabBar();
   }
   ImGui::End();
+
+  if (hex_window_) {
+    if (ImGui::Begin("Hex Viewer", &hex_window_)) {
+      if (record_)
+        ImGui::TextDisabled("[%s] #%zu %s | %zu bytes", source_.c_str(), record_->index, tester::KindName(record_->kind),
+                            tester::PayloadSize(*record_));
+      hex_view_.Draw("hex_window");
+    }
+    ImGui::End();
+  }
 }

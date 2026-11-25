@@ -14,6 +14,7 @@
 
 #include "async_task.h"
 #include "gpu_texture.h"
+#include "widgets/hex_view.h"
 #include "tester/frame_decoder.h"
 #include "tester/frame_record.h"
 #include "tester/gpu_yuv_converter.h"
@@ -69,7 +70,8 @@ class FramePreview {
   std::string payload_pretty_;  // tab-indented XML/JSON
   tester::TextKind payload_kind_ = tester::TextKind::Plain;
   bool payload_formatted_ = false;  // "정렬" toggle, kept across selections
-  std::string hex_;
+  HexView hex_view_;          // shows record_'s payload (kept alive by record_)
+  bool hex_window_ = false;   // hex viewer popped out into its own dockable window
   std::string status_;
   enum class StatusKind { Info, Ok, Warn, Error } status_kind_ = StatusKind::Info;
   std::string pipeline_;

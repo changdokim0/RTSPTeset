@@ -50,6 +50,7 @@
     <ClInclude Include="include\tester\frame_decoder.h" />
     <ClInclude Include="include\tester\frame_record.h" />
     <ClInclude Include="include\tester\gpu_yuv_converter.h" />
+    <ClInclude Include="include\tester\hex_util.h" />
     <ClInclude Include="include\tester\log_buffer.h" />
     <ClInclude Include="include\tester\rtsp_load_test.h" />
     <ClInclude Include="include\tester\rtsp_session_builder.h" />
@@ -63,6 +64,7 @@
     <ClCompile Include="src\archive_records.cpp" />
     <ClCompile Include="src\frame_decoder.cpp" />
     <ClCompile Include="src\gpu_yuv_converter.cpp" />
+    <ClCompile Include="src\hex_util.cpp" />
     <ClCompile Include="src\log_buffer.cpp" />
     <ClCompile Include="src\rtsp_load_test.cpp" />
     <ClCompile Include="src\rtsp_session_builder.cpp" />
