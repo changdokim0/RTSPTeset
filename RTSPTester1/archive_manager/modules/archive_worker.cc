@@ -75,6 +75,7 @@ void ArchiveWorker::Shutdown() {
     if (pair.second) pair.second->FileClose();
   }
   io_workers_.clear();
+  retired_io_workers_.clear();
 }
 
 std::shared_ptr<IOWorker> ArchiveWorker::GetIOWorker(std::string stream_id) {
@@ -135,6 +136,8 @@ bool ArchiveWorker::DeleteStream(SessionID session_id) {
     if (it != io_workers_.end()) {
       BLAZE_LOG_INFO("[ArchiveL] DeleteStream stream_id[{}], profile[{}], use_count[{}]", 
                      stream_id.c_str(), session_id.profile.ToString(), it->second.use_count());
+      retired_io_workers_.push_back(it->second);
+      io_workers_.erase(it);
     } else {
       BLAZE_LOG_ERROR("[ArchiveL] (DeleteStream) couldn't find  stream_id[{}], profile[{}]", 
                       stream_id.c_str(), session_id.profile.ToString());
@@ -202,6 +205,8 @@ void ArchiveWorker::RunWorkThread() {
     uint64_t cnt = 0;
 
     while (run_thread_) {
+
+      uint64_t local_epoch = notify_epoch_;
       bool worked = false;
       if (cnt % 100 == 0) {
         BLAZE_LOG_INFO("Archive Worker[{}][{}] is working fine...(cnt:{})", driver_.string(), thread_index, cnt);
@@ -237,12 +242,25 @@ void ArchiveWorker::RunWorkThread() {
       } catch (...) {
         BLAZE_LOG_ERROR("[ArchiveL] Worker[{}][{}] Unknown exception occurred while iterating io_workers_", driver_.string(), thread_index);
       }
+      bool has_retired = (thread_index == 0) && !retired_io_workers_.empty();
       mtx_ioworkers_.unlock_shared();
 
       time_t current_time = time(nullptr);
       unsigned int timestamp = static_cast<unsigned int>(current_time % UINT_MAX);
       for (auto io_worker : io_workers_v) {
         worked = io_worker->ProcessBuffer(timestamp);
+      }
+
+      if (has_retired) {
+        std::vector<std::shared_ptr<IOWorker>> retired_io_workers;
+        {
+          std::unique_lock<std::shared_mutex> lock(mtx_ioworkers_);
+          retired_io_workers.swap(retired_io_workers_);
+        }
+        for (const auto& io_worker : retired_io_workers) {
+          if (io_worker) 
+            io_worker->ProcessBuffer(timestamp);
+        }
       }
 
       {
@@ -253,8 +271,8 @@ void ArchiveWorker::RunWorkThread() {
         }
       }
 
+      io_workers_v.clear();  // do not keep IOWorkers alive while waiting, such as ones deleted or moved to another drive
       if (!worked) {
-        uint64_t local_epoch = notify_epoch_;
         std::unique_lock<std::mutex> lk(cv_mtx_);
         cv_.wait(lk, [&] { return notify_epoch_ != local_epoch || !run_thread_; });
       }
@@ -282,6 +300,7 @@ void ArchiveWorker::RunWorkThread() {
           work_threads_.pop_back();
           size_t reduced_threads = work_threads_.size();
           lock.unlock();
+          ++notify_epoch_;  // wake the removed thread even when it is already waiting
           cv_.notify_all();
           thread_to_remove->join();
           delete thread_to_remove;

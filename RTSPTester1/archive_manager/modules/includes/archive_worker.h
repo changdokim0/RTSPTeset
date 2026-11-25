@@ -85,6 +85,7 @@ class ArchiveWorker {
   std::filesystem::path save_path_ = "";
   void RunWorkThread();
   std::map<std::string, std::shared_ptr<IOWorker>> io_workers_;
+  std::vector<std::shared_ptr<IOWorker>> retired_io_workers_;  // erased by DeleteStream, closed and released by the manager thread
   std::shared_mutex mtx_ioworkers_;
 
   //thread
