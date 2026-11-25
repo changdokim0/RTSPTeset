@@ -158,16 +158,13 @@ ReadResult ArchiveReaderSession::SeekImpl(uint64_t time_ms, bool next) {
 
 // Explains a failed Seek and proposes the nearest recordings (FileSearcher, read-only and cheap).
 void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const {
-  if (config_.profile == MediaProfile::kAuto) {
-    r.hint = "Profile is 'Auto': archive files are named *_primary / *_secondary, so nothing matches. Select Primary or Secondary.";
-    return;
-  }
-  auto nearest = [&](bool after) -> uint64_t {
+  // Start time of the nearest recording file before / after `time_ms` for `profile` (0 = none).
+  auto nearest = [&](int profile, bool after) -> uint64_t {
     uint64_t best = 0;
     for (const auto& drive : config_.drives) {
       try {
         auto files = FileSearcher::GetNearestFileNames(ToPath(drive), ToPath(config_.base_directory), config_.channel_id, time_ms,
-                                                       MediaProfile(config_.profile), after ? kArchiveReadNext : kArchiveReadPrev, true);
+                                                       MediaProfile(profile), after ? kArchiveReadNext : kArchiveReadPrev, true);
         if (!files)
           continue;
         for (const auto& f : *files) {
@@ -182,8 +179,26 @@ void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const
     }
     return best;
   };
-  r.suggest_prev_ms = nearest(false);
-  r.suggest_next_ms = nearest(true);
+
+  if (config_.profile == MediaProfile::kAuto) {
+    // 'Auto' never matches *_primary / *_secondary files: look for recordings with a real profile.
+    for (int profile : {static_cast<int>(MediaProfile::kPrimary), static_cast<int>(MediaProfile::kSecondary)}) {
+      r.suggest_prev_ms = nearest(profile, false);
+      r.suggest_next_ms = nearest(profile, true);
+      if (r.suggest_prev_ms || r.suggest_next_ms) {
+        r.suggest_profile = profile;
+        break;
+      }
+    }
+    r.hint = std::string("Profile is 'Auto': archive files are named *_primary / *_secondary, so nothing matches.") +
+             (r.suggest_profile ? " The buttons below switch the profile to " + MediaProfile(r.suggest_profile).ToString() +
+                                      " and read the nearest recording."
+                                : " Select Primary or Secondary (no recording was found for either).");
+    return;
+  }
+
+  r.suggest_prev_ms = nearest(config_.profile, false);
+  r.suggest_next_ms = nearest(config_.profile, true);
   if (r.suggest_prev_ms == 0 && r.suggest_next_ms == 0)
     r.hint = "No recording file found for this channel/profile on the configured drives. Check Base directory (it must NOT end with the "
              "channel id), Drives and Channel id.";

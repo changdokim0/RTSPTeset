@@ -369,4 +369,13 @@ TEST(ArchiveReaderData, FailedSeekSuggestsNearestRecording) {
   auto ra = sa.Seek(env.time_ms, false);
   EXPECT_FALSE(ra.ok);
   EXPECT_NE(ra.hint.find("Auto"), std::string::npos) << ra.hint;
+  // Auto: the suggestion names a real profile, and reading with it returns frames.
+  ASSERT_NE(ra.suggest_profile, 0) << ra.hint;
+  ASSERT_TRUE(ra.suggest_prev_ms || ra.suggest_next_ms);
+  ReaderConfig fixed = env.config;
+  fixed.profile = ra.suggest_profile;
+  ArchiveReaderSession sf(fixed);
+  auto rf = sf.SeekAndRead(ra.suggest_prev_ms ? ra.suggest_prev_ms : ra.suggest_next_ms, true, 10);
+  ASSERT_TRUE(rf.ok) << rf.message;
+  EXPECT_FALSE(rf.records.empty());
 }

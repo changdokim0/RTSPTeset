@@ -10,6 +10,14 @@
 namespace {
 const wchar_t kArchiveFilter[] = L"Archive files (*.dat;*.dat2)\0*.dat;*.dat2\0All files (*.*)\0*.*\0";
 constexpr size_t kMaxHistory = 50;
+const char* MediaProfileName(int p) {
+  switch (p) {
+    case 1: return "Primary";
+    case 2: return "Secondary";
+    case 3: return "Tertiary";
+    default: return "Auto";
+  }
+}
 }  // namespace
 
 void ArchiveReaderPanel::Run(AppContext& ctx, Op op) {
@@ -109,10 +117,8 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   int prof = std::clamp(a.profile, 0, 3);
   if (ImGui::Combo("Profile##reader", &prof, profiles, 4))
     a.profile = prof;
-  if (a.profile == 0) {
-    ImGui::SameLine();
-    ImGui::TextColored(ui::ColorWarn(), "Auto never matches archive files - select Primary or Secondary");
-  }
+  if (a.profile == 0)  // own line so the text is never clipped
+    ImGui::TextColored(ui::ColorWarn(), "Profile Auto never matches archive files (*_primary / *_secondary). Select Primary or Secondary.");
 }
 
 void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
@@ -265,10 +271,16 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
   if (r.suggest_prev_ms || r.suggest_next_ms) {
     auto& a = ctx.settings.archive;
     const size_t n = static_cast<size_t>(read_frames_);
+    const int profile = r.suggest_profile;  // non-zero: the suggestion needs a different profile (e.g. Auto -> Primary)
     auto jump = [&](const char* label, uint64_t t) {
-      char text[160];
-      snprintf(text, sizeof(text), "%s: %s (Seek+Read)", label, tester::FormatLocal(t).c_str());
+      char text[200];
+      if (profile)
+        snprintf(text, sizeof(text), "Use %s + %s: %s (Seek+Read)", MediaProfileName(profile), label, tester::FormatLocal(t).c_str());
+      else
+        snprintf(text, sizeof(text), "%s: %s (Seek+Read)", label, tester::FormatLocal(t).c_str());
       if (ImGui::Button(text) && !task_.Busy()) {
+        if (profile)
+          a.profile = profile;  // Run() picks the new profile up from the settings
         a.seek_time = std::to_string(t);
         Run(ctx, [t, n](auto& s) { return s.SeekAndRead(t, true, n); });
       }
