@@ -88,6 +88,9 @@ class ArchivePlayer {
   void RefreshTimeline();
   // Shows the frame at `time_ms` (nearest recording when there is none at that time).
   void Peek(uint64_t time_ms);
+  // Timeline scrubbing: shows the I-frame of the GOP holding `time_ms` (one decode, no forward
+  // read-ahead). A Peek at the release position makes it exact. Repeated calls replace each other.
+  void Scrub(uint64_t time_ms);
   // `shown_ms` is the timestamp of the frame currently on screen (0 = none).
   void Play(bool forward, uint64_t shown_ms);
   void Pause(uint64_t shown_ms);
@@ -103,6 +106,7 @@ class ArchivePlayer {
   PlayState State() const;
   std::string Status() const;
   bool Busy() const { return busy_; }
+  bool Idle() const;  // no command queued or running
 
  private:
   enum class CmdType { Configure, Timeline, Peek, Play, Pause, Step };
@@ -111,6 +115,7 @@ class ArchivePlayer {
     uint64_t generation = 0;
     uint64_t time_ms = 0;
     bool forward = true;
+    bool key_only = false;  // Peek: I-frame only (scrubbing)
     ReaderConfig cfg;
     DecodeMode mode = DecodeMode::Software;
     ID3D11Device* device = nullptr;
@@ -130,6 +135,7 @@ class ArchivePlayer {
 
   // forward path
   bool SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next);
+  YuvFramePtr DecodeKeyFrame(uint64_t time_ms);
   bool FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts);
   bool PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before);
   bool ReadForward();  // one GetNextData call; decoded frames go to carry_

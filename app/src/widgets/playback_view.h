@@ -41,6 +41,7 @@ class PlaybackView {
 
   // Timeline click: show the frame at `ms` (also used by the self test).
   void RequestPeek(uint64_t ms);
+  void RequestScrub(uint64_t ms);  // while dragging: I-frame preview, one request in flight
   // BLAZE_TESTER_SELFTEST=peek: clicks the timeline at a few positions through the normal UI path and
   // writes click -> shown latency to `out`. Returns true when finished.
   bool SelfTestStep(const std::string& out_path);
@@ -81,6 +82,8 @@ class PlaybackView {
   // timeline drag
   bool dragging_ = false;
   uint64_t drag_ms_ = 0;
+  uint64_t scrub_sent_ms_ = 0;
+  bool scrub_pending_ = false;
 
   // metadata overlay
   bool show_boxes_ = true;
@@ -113,6 +116,7 @@ class PlaybackView {
   ImVec2 inj_pos_xy_{};
   int inj_button_ = 0;  // 1 press, 2 release
   int drag_frames_ = 0;
+  uint64_t drag_presented_ = 0;
   Clock::time_point drag_mark_{};
   int frames_ = 0, slow_frames_ = 0;
   double max_interval_ = 0, sum_interval_ = 0;

@@ -115,6 +115,7 @@ void PlaybackView::Update(ID3D11Device* device, ID3D11DeviceContext* context) {
       if (!f->immediate)
         continue;
       Present(f->frame, device, context);
+      scrub_pending_ = false;
       if (peek_pending_) {
         peek_pending_ = false;
         last_peek_ui_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - peek_requested_).count();
@@ -373,6 +374,13 @@ void PlaybackView::DrawTimeline() {
   if (active) {
     dragging_ = true;
     drag_ms_ = to_ms(mx);
+    // Live scrubbing: the next position is requested once the previous one is on screen (or the
+    // player finished it without a frame). A newer request would discard the one in flight, and a
+    // far jump opens a new file (a few hundred ms cold), so superseding would show nothing at all.
+    const bool in_flight = scrub_pending_ && (!player_->Idle() || player_->Front());
+    const double ms_per_px = span / std::max(width, 1.0f);
+    if (!in_flight && (scrub_sent_ms_ == 0 || std::abs(static_cast<double>(drag_ms_) - static_cast<double>(scrub_sent_ms_)) >= ms_per_px))
+      RequestScrub(drag_ms_);
     const float x = to_x(drag_ms_);
     dl->AddLine(ImVec2(x, p0.y - 2), ImVec2(x, p1.y + 2), IM_COL32(255, 210, 0, 255), 2.0f);
     ImGui::BeginTooltip();
@@ -387,6 +395,8 @@ void PlaybackView::DrawTimeline() {
   if (dragging_ && ImGui::IsItemDeactivated()) {
     // Release: move the peek position (nearest recording when there is no data at that time).
     dragging_ = false;
+    scrub_sent_ms_ = 0;
+    scrub_pending_ = false;
     RequestPeek(drag_ms_);
   }
 
@@ -418,6 +428,17 @@ void PlaybackView::DrawStats() {
                      static_cast<unsigned long long>(st.ts_regressions), static_cast<unsigned long long>(st.gaps),
                      static_cast<unsigned long long>(st.prev_fallbacks));
   ImGui::TextDisabled("player: %s", player_->Status().c_str());
+}
+
+void PlaybackView::RequestScrub(uint64_t ms) {
+  if (!player_)
+    return;
+  if (mode_ != Mode::Paused)
+    Pause();
+  active_ = true;
+  scrub_pending_ = true;
+  scrub_sent_ms_ = ms;
+  player_->Scrub(ms);
 }
 
 void PlaybackView::RequestPeek(uint64_t ms) {
@@ -521,6 +542,7 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
       SelfTestStats("before drag");
       drag_frames_ = 0;
       drag_mark_ = Clock::now();
+      drag_presented_ = presented_;
       selftest_state_ = 13;
       return false;
     }
@@ -534,7 +556,8 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
         return false;
       const double ms = std::chrono::duration<double, std::milli>(Clock::now() - drag_mark_).count();
       char line[160];
-      snprintf(line, sizeof(line), "drag: %d mouse moves in %.0f ms (%.1f ms per UI frame)\n", kMoveFrames, ms, ms / kMoveFrames);
+      snprintf(line, sizeof(line), "drag: %d mouse moves in %.0f ms (%.1f ms per UI frame), %llu pictures shown while dragging\n", kMoveFrames, ms,
+               ms / kMoveFrames, static_cast<unsigned long long>(presented_ - drag_presented_));
       selftest_report_ += line;
       SelfTestStats("during drag");
       inj_pos_ = true;

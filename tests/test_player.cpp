@@ -299,3 +299,51 @@ TEST(PlayerData, PeekLatency) {
   if (device)
     device->Release();
 }
+
+// Timeline scrubbing: each Scrub shows the I-frame of the GOP at that time, quickly.
+TEST(PlayerData, ScrubShowsKeyFramesQuickly) {
+  uint64_t t = 0;
+  auto cfg = PlayerEnv(t);
+  if (!cfg)
+    GTEST_SKIP() << "set ARCHIVE_TEST_BASE/DRIVES/CHANNEL/TIME to run this test";
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                    &context);
+  for (bool hw : {false, true}) {
+    if (hw && !device)
+      continue;
+    ArchivePlayer p;
+    p.Configure(*cfg, hw ? DecodeMode::Hardware : DecodeMode::Software, device);
+    int shown = 0;
+    double sum = 0, worst = 0;
+    constexpr int kSteps = 20;
+    const uint64_t step = Env("SCRUB_STEP_S").empty() ? 7'000 : std::stoull(Env("SCRUB_STEP_S")) * 1000;
+    for (int i = 0; i < kSteps; ++i) {
+      const uint64_t at = t + static_cast<uint64_t>(i) * step;  // default: a drag over ~2 minutes
+      const auto t0 = std::chrono::steady_clock::now();
+      p.Scrub(at);
+      ASSERT_TRUE(WaitIdle(p)) << p.Status();
+      auto frames = Collect(p, 1, 2000);
+      const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+      sum += ms;
+      worst = std::max(worst, ms);
+      if (!Env("SCRUB_VERBOSE").empty()) {
+        const auto s = p.Stats().last_seek;
+        std::printf("    %s scrub %2d: %6.1f ms (seek+gop %6.1f, decode %5.1f)\n", hw ? "HW" : "SW", i, ms, s.seek_gop, s.decode);
+      }
+      if (!frames.empty()) {
+        ++shown;
+        EXPECT_LE(frames[0]->timestamp_ms, at + 1000) << "scrub " << i;
+      } else {
+        std::printf("    scrub %d: no frame (%s)\n", i, p.Status().c_str());
+      }
+    }
+    std::printf("  %s scrub: %d/%d shown, avg %.1f ms, worst %.1f ms\n", hw ? "HW" : "SW", shown, kSteps, sum / kSteps, worst);
+    EXPECT_GE(shown, kSteps - 2);
+  }
+  if (context)
+    context->Release();
+  if (device)
+    device->Release();
+}

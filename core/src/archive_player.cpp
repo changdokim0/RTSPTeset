@@ -134,6 +134,13 @@ void ArchivePlayer::Peek(uint64_t time_ms) {
   Post(c, true);
 }
 
+void ArchivePlayer::Scrub(uint64_t time_ms) {
+  Cmd c{CmdType::Peek};
+  c.time_ms = time_ms;
+  c.key_only = true;
+  Post(c, true);
+}
+
 void ArchivePlayer::Play(bool forward, uint64_t shown_ms) {
   Cmd c{CmdType::Play};
   c.forward = forward;
@@ -177,6 +184,11 @@ std::vector<MetaFrame> ArchivePlayer::TakeMeta() {
   std::vector<MetaFrame> v(std::make_move_iterator(meta_out_.begin()), std::make_move_iterator(meta_out_.end()));
   meta_out_.clear();
   return v;
+}
+
+bool ArchivePlayer::Idle() const {
+  std::lock_guard<std::mutex> lock(mtx_);
+  return cmds_.empty() && !busy_;
 }
 
 TimelineRange ArchivePlayer::Timeline() const {
@@ -289,6 +301,38 @@ bool ArchivePlayer::SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t t
 
 // The whole GOP holding `time_ms`, from its I-frame (ArchiveManager positions a Seek at the
 // requested frame, i.e. inside the GOP, so GetNextData alone never returns that I-frame).
+YuvFramePtr ArchivePlayer::DecodeKeyFrame(uint64_t time_ms) {
+  PlayerStats::SeekTiming tm;
+  const auto t_start = Clock::now();
+  auto record = [&] {
+    tm.total = MsSince(t_start);
+    std::lock_guard<std::mutex> lock(mtx_);
+    stats_.last_seek = tm;
+  };
+  std::vector<Packet> gop;
+  std::shared_ptr<ReaderObject> side;
+  const bool have_gop = FetchGop(side, time_ms, gop);
+  tm.seek_gop = MsSince(t_start);
+  if (!have_gop) {
+    record();
+    return nullptr;
+  }
+  auto key = std::find_if(gop.begin(), gop.end(), [](const Packet& p) { return p.key; });
+  if (key == gop.end())
+    return nullptr;
+  std::vector<YuvFramePtr> frames;
+  need_begin_ = true;
+  const auto t0 = Clock::now();
+  Decode(key->data->data(), key->data->dataSize(), key->ts, key->codec, true, frames);
+  if (frames.empty())
+    decoder_.Drain(frames);  // a decoder that holds the picture back returns it now
+  need_begin_ = true;        // the next run of packets starts with a fresh decoder state
+  tm.decode = MsSince(t0);
+  tm.decoded = static_cast<int>(frames.size());
+  record();
+  return frames.empty() ? nullptr : frames.back();
+}
+
 bool ArchivePlayer::FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts) {
   pkts.clear();
   if (!SeekReader(reader, time_ms, false))
@@ -658,6 +702,17 @@ void ArchivePlayer::Execute(const Cmd& c) {
     case CmdType::Peek: {
       set_state(PlayState::Idle);
       rev_ready_ = false;
+      if (c.key_only) {
+        fwd_ready_ = false;  // the forward reader is not positioned: Play prepares it again
+        if (YuvFramePtr k = DecodeKeyFrame(c.time_ms)) {
+          fwd_anchor_ms_ = k->timestamp_ms;
+          Emit(k, true, c.generation);
+          SetStatus("scrub " + FormatLocal(k->timestamp_ms) + " (I-frame)");
+        } else {
+          SetStatus("no frame near " + FormatLocal(c.time_ms));
+        }
+        return;
+      }
       YuvFramePtr f;
       PrepareForward(c.time_ms, &f);
       if (!f && !carry_.empty()) {  // requested time before the first frame: show the first one
