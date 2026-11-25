@@ -175,6 +175,49 @@ TEST(ArchiveReaderData, NearestFilesFound) {
   EXPECT_TRUE(r.ok) << r.message;
 }
 
+TEST(ArchiveReaderData, RecordTimeCoversRequestedTime) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  const uint64_t hour = 3600ULL * 1000;
+  auto r = s.RecordTime(env.time_ms - hour, env.time_ms + hour);
+  ASSERT_TRUE(r.ok) << r.message;
+  bool covered = false;
+  for (const auto& t : r.ranges) {
+    EXPECT_LE(t.begin_ms, t.end_ms) << t.drive << " " << t.profile;
+    covered |= t.begin_ms <= env.time_ms && env.time_ms <= t.end_ms;
+  }
+  EXPECT_TRUE(covered) << "no recorded range contains ARCHIVE_TEST_TIME (" << r.ranges.size() << " ranges)";
+}
+
+TEST(ArchiveReaderData, ArchiveSizeIsPositiveAroundRequestedTime) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  auto r = s.ArchiveSize(env.time_ms - 60'000, env.time_ms + 60'000);
+  EXPECT_GT(r.size_bytes, 0u) << r.message;
+  EXPECT_GT(r.recording_ms, 0u) << r.message;
+  EXPECT_LE(r.recording_ms, 120'000u) << r.message;
+}
+
+TEST(ArchiveReaderData, GetPrevDataAfterSeekReturnsData) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  ASSERT_TRUE(s.Seek(env.time_ms, false).ok);
+  auto r = s.GetPrev(ReadDataType::Video);
+  ASSERT_TRUE(r.ok) << r.message;
+  ASSERT_FALSE(r.records.empty());
+  for (const auto& rec : r.records)
+    EXPECT_LE(rec.timestamp_ms, env.time_ms + 1000) << "GetPrevData returned data after the seek time";
+}
+
+namespace {
+// ArchiveManager is a singleton with worker threads: join them once after all tests.
+class ArchiveManagerEnvironment : public ::testing::Environment {
+ public:
+  void TearDown() override { ShutdownArchiveManager(); }
+};
+[[maybe_unused]] ::testing::Environment* const g_archive_manager_env = ::testing::AddGlobalTestEnvironment(new ArchiveManagerEnvironment);
+}  // namespace
+
 // HW path (D3D11VA + GPU shader) must produce the same picture as the SW path.
 TEST(ArchiveFileData, HardwarePipelineMatchesSoftware) {
   REQUIRE_FILE_ENV(path);

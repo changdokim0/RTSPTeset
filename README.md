@@ -4,6 +4,11 @@ Test harness for the **archive_manager** read path (`RTSPTester1/archive_manager
 
 > `RTSPTester1/archive_manager/` (and `RTSPTester1/logs/blaze_logger.*`) is the module under test, copied from another
 > project. **Do not modify it here.** The tester only calls its public API. If you find a bug in it, fix it upstream.
+>
+> To update it, copy the upstream folder over `RTSPTester1/archive_manager/` as is:
+> - All `*.cc` files are picked up automatically, using the same globs as its `CMakeLists.txt`.
+> - The extra `#define ARCHIVE_MANAGER_API` line is no longer needed. `build/Common.props` defines `ARCHIVE_MANAGER_EXPORTS`.
+> - Missing upstream headers are stood in by `build/compat/`. See the README there.
 
 ## Layout
 
@@ -55,16 +60,16 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
   - codec or resolution changes
 
   It also shows GOP statistics. Click an issue to jump to that record.
-- **Archive Reader**: calls `ReaderWorker` step by step. The available calls are:
+- **Archive Reader**: calls the read API through `ArchiveManager::getInstance()`, the same entry point the server uses. The available calls are:
   - Seek Next / Seek Prev
   - Seek+Read N frames, with checks on the result
-  - GetNextData
+  - GetNextData / GetPrevData
   - GetStreamGop / GetStreamChunk
-  - nearest-file search
-  - GetSearchFile + GetTimeInfo
-  - opening a specific file
+  - GetRecordTime / GetArchiveSize
 
-  Every call is kept in a history list with its result, records, files and time ranges.
+  Under **Low level** there are calls with no `ArchiveManager` equivalent: `FileSearcher::GetNearestFileNames`, and opening one `.dat` file with `ReaderObject`. Every call is kept in a history list with its result, records, files and time ranges.
+
+  The tester only calls `AddDevice`, `SetSavePath` and the read API. It never creates a recording session, so it never writes to or deletes from the archive.
 - **RTSP Load Test**: opens N sessions from a URL template or from a CSV host list (`ip,port` per line). It shows live FPS, average FPS, drops, reorders, idle time, connect time and first-frame time for each session.
 - **Log**: shows BlazeLogger output (archive_manager and the tester), with level and text filters.
 

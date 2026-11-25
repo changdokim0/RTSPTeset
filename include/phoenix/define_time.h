@@ -30,9 +30,29 @@
 #pragma once
 #include <stdint.h>
 
+#include <cstdio>
+#include <ctime>
+#include <string>
+
 struct PnxMediaTime {
   uint32_t sec = 0;
   uint32_t usec = 0;
+  // TODO(sync with upstream): this repo's copy of define_time.h predates upstream. archive_manager.cc
+  // calls ToLocalTimeString() (for logging only). This is a local stand-in that formats the local time as
+  // "YYYY-MM-DD HH:MM:SS.mmm". Replace this whole header with the upstream version when available.
+  std::string ToLocalTimeString() const {
+    time_t t = static_cast<time_t>(sec);
+    std::tm tm{};
+#ifdef _WIN32
+    localtime_s(&tm, &t);
+#else
+    localtime_r(&t, &tm);
+#endif
+    char buf[40];
+    std::snprintf(buf, sizeof(buf), "%04d-%02d-%02d %02d:%02d:%02d.%03u", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
+                  tm.tm_sec, static_cast<unsigned>(usec / 1000));
+    return buf;
+  }
   uint64_t ToMilliSeconds() const {
     uint64_t ret = (uint64_t(sec) * 1000) + (uint64_t(usec) / 1000);
     return ret;

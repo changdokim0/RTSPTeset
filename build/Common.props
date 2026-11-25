@@ -15,9 +15,12 @@
       <SDLCheck>true</SDLCheck>
       <PrecompiledHeader>NotUsing</PrecompiledHeader>
       <AdditionalOptions>/utf-8 /Zc:__cplusplus %(AdditionalOptions)</AdditionalOptions>
-      <!-- BLAZE_LOGGER_EXPORTS: blaze_logger.h declares dllimport otherwise; here it is linked statically. -->
-      <PreprocessorDefinitions>NOMINMAX;BLAZE_LOGGER_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
-      <AdditionalIncludeDirectories>$(RepoRoot)TesterCore\include;$(RepoRoot)RTSPTester1\archive_manager\includes;$(RepoRoot)RTSPTester1\archive_manager\modules\includes;$(RepoRoot)RTSPTester1\archive_manager\osal\includes;$(RepoRoot)RTSPTester1\logs;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <!-- *_EXPORTS: archive_define.h / blaze_logger.h declare dllimport otherwise, but here the sources are
+           compiled into the tester statically. With ARCHIVE_MANAGER_EXPORTS the upstream archive_manager can be
+           copied as-is (the extra "#define ARCHIVE_MANAGER_API" line is no longer needed). -->
+      <PreprocessorDefinitions>NOMINMAX;BLAZE_LOGGER_EXPORTS;ARCHIVE_MANAGER_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <!-- build\compat: stand-ins for upstream headers that are not part of this repo (see build\compat\README.md). -->
+      <AdditionalIncludeDirectories>$(RepoRoot)TesterCore\include;$(RepoRoot)build\compat;$(RepoRoot)RTSPTester1\archive_manager\includes;$(RepoRoot)RTSPTester1\archive_manager\modules\includes;$(RepoRoot)RTSPTester1\archive_manager\osal\includes;$(RepoRoot)RTSPTester1\logs;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(RepoRoot)lib\$(Configuration);$(RepoRoot)lib\$(Configuration)\openssl;$(RepoRoot)lib\$(Configuration)\ffmpeg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>

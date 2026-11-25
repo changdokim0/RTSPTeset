@@ -73,18 +73,15 @@
     <ClCompile Include="src\time_util.cpp" />
     <ClCompile Include="src\yuv_convert.cpp" />
   </ItemGroup>
+  <!-- Module under test (read-only). Same globs as archive_manager/CMakeLists.txt, so a freshly copied
+       upstream archive_manager builds without editing this project. -->
   <ItemGroup Label="Module under test (read-only)">
-    <ClCompile Include="..\RTSPTester1\archive_manager\archive_define.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\archive_chunk_buffer.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\archive_util.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\chunk_header_pool.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\data_loader.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\file_indexer.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\file_searcher.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_object.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_stream_chunk.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\reader_worker.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\stream_cryptor.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\*.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\modules\*.cc" />
+    <ClCompile Include="..\RTSPTester1\archive_manager\osal\*.cc" />
+    <ClInclude Include="..\RTSPTester1\archive_manager\includes\*.h" />
+    <ClInclude Include="..\RTSPTester1\archive_manager\modules\includes\*.h" />
+    <ClInclude Include="..\RTSPTester1\archive_manager\osal\includes\*.h" />
     <ClCompile Include="..\RTSPTester1\logs\blaze_logger.cc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />

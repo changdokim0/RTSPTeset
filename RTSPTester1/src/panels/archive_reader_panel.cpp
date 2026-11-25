@@ -77,15 +77,17 @@ void ArchiveReaderPanel::Draw(AppContext& ctx) {
 
 void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   auto& a = ctx.settings.archive;
-  if (!ImGui::CollapsingHeader("Reader configuration", ImGuiTreeNodeFlags_DefaultOpen))
+  if (!ImGui::CollapsingHeader("Reader configuration (ArchiveManager)", ImGuiTreeNodeFlags_DefaultOpen))
     return;
   ui::DisabledScope d(busy);
   ImGui::SetNextItemWidth(-160);
   ImGui::InputTextWithHint("Base directory", "/Hanwha Vision/BLAZE server/Archive/<server>/<...>", &a.base_directory);
-  ui::HelpMarker("ReaderWorker::SetData() path. Archive files are searched under <drive><base directory>.");
+  ui::HelpMarker("ArchiveManager::SetSavePath(). Archive files are searched under <drive><base directory>.\n"
+                 "Reads go through ArchiveManager::getInstance(), the same API the server uses.");
   ImGui::SetNextItemWidth(200);
   if (ImGui::InputTextWithHint("Drives", "E:,F:", &drives_text_))
     a.drives = tester::SplitList(drives_text_);
+  ui::HelpMarker("ArchiveManager::AddDevice() per drive. Read-only use: no recording session is created, so nothing is written or deleted.");
   ImGui::SameLine();
   ImGui::SetNextItemWidth(320);
   ImGui::InputTextWithHint("Channel / session id", "uuid", &a.channel_id);
@@ -98,16 +100,17 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
 }
 
 void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
-  if (!ImGui::CollapsingHeader("Operations", ImGuiTreeNodeFlags_DefaultOpen))
+  if (!ImGui::CollapsingHeader("ArchiveManager API", ImGuiTreeNodeFlags_DefaultOpen))
     return;
   auto& a = ctx.settings.archive;
   ui::DisabledScope d(busy);
+  const char* types[] = {"All", "Video", "Audio", "Meta"};
 
+  // ---- position ----
   auto time = ui::TimeInput("Time", a.seek_time);
   ImGui::SameLine();
   if (ImGui::SmallButton("Now"))
     a.seek_time = std::to_string(tester::NowEpochMs());
-
   {
     ui::DisabledScope no_time(!time);
     const uint64_t t = time.value_or(0);
@@ -130,19 +133,10 @@ void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
     if (ImGui::Button("Seek+Read Prev"))
       Run(ctx, [t, n](auto& s) { return s.SeekAndRead(t, false, n); });
     ui::HelpMarker("Seek, then call GetNextData until N video frames are read. The result is checked (timestamps, gaps, GOPs).");
-
-    if (ImGui::Button("Nearest files Prev"))
-      Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, false, inc); });
-    ImGui::SameLine();
-    if (ImGui::Button("Nearest files Next"))
-      Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, true, inc); });
-    ImGui::SameLine();
-    ImGui::Checkbox("include current file", &include_current_);
   }
 
-  // Calls that work on the current reader position
+  // ---- reads from the current position ----
   ImGui::SetNextItemWidth(90);
-  const char* types[] = {"All", "Video", "Audio", "Meta"};
   ImGui::Combo("##nexttype", &next_type_, types, 4);
   ImGui::SameLine();
   ImGui::SetNextItemWidth(80);
@@ -152,45 +146,68 @@ void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
   if (ImGui::Button("GetNextData"))
     Run(ctx, [type = static_cast<tester::ReadDataType>(next_type_), c = next_calls_](auto& s) { return s.GetNext(type, c); });
   ImGui::SameLine();
+  if (ImGui::Button("GetPrevData"))
+    Run(ctx, [type = static_cast<tester::ReadDataType>(next_type_)](auto& s) { return s.GetPrev(type); });
+  ui::HelpMarker("GetPrevData: video is returned one GOP at a time.");
+  ImGui::SameLine();
   ImGui::TextDisabled("|");
   ImGui::SameLine();
-  if (ImGui::Button("GetGop Full"))
+  if (ImGui::Button("GetStreamGop Full"))
     Run(ctx, [](auto& s) { return s.GetGop(false); });
   ImGui::SameLine();
-  if (ImGui::Button("GetGop Target"))
+  if (ImGui::Button("GetStreamGop Target"))
     Run(ctx, [](auto& s) { return s.GetGop(true); });
   ImGui::SameLine();
-  if (ImGui::Button("GetChunk Full"))
+  if (ImGui::Button("GetStreamChunk Full"))
     Run(ctx, [](auto& s) { return s.GetChunk(false); });
   ImGui::SameLine();
-  if (ImGui::Button("GetChunk Target"))
+  if (ImGui::Button("GetStreamChunk Target"))
     Run(ctx, [](auto& s) { return s.GetChunk(true); });
 
-  // Time-range search
+  // ---- time range ----
   auto b = ui::TimeInput("Begin", begin_time_, 200.0f);
   auto e = ui::TimeInput("End", end_time_, 200.0f);
   {
     ui::DisabledScope no_range(!b || !e);
-    if (ImGui::Button("GetSearchFile + GetTimeInfo"))
-      Run(ctx, [bb = b.value_or(0), ee = e.value_or(0)](auto& s) { return s.TimeInfo(bb, ee); });
+    const uint64_t bb = b.value_or(0), ee = e.value_or(0);
+    if (ImGui::Button("GetRecordTime"))
+      Run(ctx, [bb, ee](auto& s) { return s.RecordTime(bb, ee); });
+    ImGui::SameLine();
+    if (ImGui::Button("GetArchiveSize"))
+      Run(ctx, [bb, ee](auto& s) { return s.ArchiveSize(bb, ee); });
+    ui::HelpMarker("GetRecordTime: recorded ranges per profile/drive.\nGetArchiveSize: bytes and recorded time of the selected profile in [Begin, End].");
   }
 
-  // Direct file
-  if (ImGui::Button("Browse...")) {
-    std::string p = ui::OpenFileDialog(kArchiveFilter, a.last_open_dir);
-    if (!p.empty())
-      open_path_ = p;
-  }
-  ImGui::SameLine();
-  ImGui::SetNextItemWidth(-200);
-  ImGui::InputTextWithHint("##openpath", "open a specific .dat file into the reader (then GetNextData / GetGop)", &open_path_);
-  ImGui::SameLine();
-  {
-    ui::DisabledScope no_path(open_path_.empty());
-    if (ImGui::Button("OpenFile at Time")) {
-      uint64_t t = time.value_or(0);
-      Run(ctx, [p = open_path_, t](auto& s) { return s.OpenFile(p, t); });
+  if (ImGui::TreeNode("Low level (no ArchiveManager equivalent)")) {
+    {
+      ui::DisabledScope no_time(!time);
+      const uint64_t t = time.value_or(0);
+      if (ImGui::Button("Nearest files Prev"))
+        Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, false, inc); });
+      ImGui::SameLine();
+      if (ImGui::Button("Nearest files Next"))
+        Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, true, inc); });
+      ImGui::SameLine();
+      ImGui::Checkbox("include current file", &include_current_);
+      ui::HelpMarker("FileSearcher::GetNearestFileNames() on every drive.");
     }
+    if (ImGui::Button("Browse...")) {
+      std::string p = ui::OpenFileDialog(kArchiveFilter, a.last_open_dir);
+      if (!p.empty())
+        open_path_ = p;
+    }
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(-200);
+    ImGui::InputTextWithHint("##openpath", "open a specific .dat file with ReaderObject (then GetNextData / GetStreamGop)", &open_path_);
+    ImGui::SameLine();
+    {
+      ui::DisabledScope no_path(open_path_.empty());
+      if (ImGui::Button("OpenFile at Time")) {
+        uint64_t t = time.value_or(0);
+        Run(ctx, [p = open_path_, t](auto& s) { return s.OpenFile(p, t); });
+      }
+    }
+    ImGui::TreePop();
   }
   if (busy)
     ImGui::TextColored(ui::ColorWarn(), "running...");

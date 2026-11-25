@@ -6,6 +6,7 @@
 #include "panels/archive_reader_panel.h"
 #include "panels/log_panel.h"
 #include "panels/rtsp_panel.h"
+#include "tester/archive_reader_session.h"
 
 App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
   ctx_.device = device;
@@ -25,7 +26,8 @@ App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
 
 App::~App() {
   ctx_.SaveSettings();
-  panels_.clear();  // stops running RTSP sessions / waits for worker jobs
+  panels_.clear();                  // stops running RTSP sessions / waits for worker jobs
+  tester::ShutdownArchiveManager();  // joins ArchiveManager's worker threads (if it was used)
 }
 
 void App::BuildDefaultLayout(unsigned int dockspace_id) {

@@ -1,8 +1,10 @@
 #pragma once
-// Drives archive_manager's ReaderWorker the way the server does (Seek -> GetNextData /
-// GetStreamGop ...) so each call can be exercised and inspected individually.
-// archive_manager itself is used as-is; this class only calls its public API.
+// Exercises archive_manager's read path through the same entry point the server uses:
+// ArchiveManager::getInstance() (Seek / GetNextData / GetPrevData / GetStreamGop / GetStreamChunk /
+// GetRecordTime / GetArchiveSize). archive_manager itself is used as-is.
 //
+// ArchiveManager is a process-wide singleton, so all sessions share its save path and drives;
+// a session (re)applies its configuration to the singleton before each call.
 // Not thread-safe: run one operation at a time (the UI does this on a worker thread).
 
 #include <cstdint>
@@ -12,19 +14,18 @@
 
 #include "tester/frame_record.h"
 
-class ReaderWorker;
 class ReaderObject;
 
 namespace tester {
 
 struct ReaderConfig {
-  std::string base_directory;       // UTF-8
-  std::vector<std::string> drives;  // UTF-8, e.g. "E:"
+  std::string base_directory;       // UTF-8, ArchiveManager::SetSavePath()
+  std::vector<std::string> drives;  // UTF-8, ArchiveManager::AddDevice(), e.g. "E:"
   std::string channel_id;
   int profile = 1;  // MediaProfile::EProfile
 };
 
-// Data type filter for GetNextData (maps to ArchiveType).
+// Data type filter for GetNextData / GetPrevData (maps to ArchiveType).
 enum class ReadDataType { All = 0, Video, Audio, Meta };
 const char* ReadDataTypeName(ReadDataType t);
 
@@ -55,6 +56,8 @@ struct ReadResult {
   uint64_t chunk_end_ms = 0;
   uint64_t position_ms = 0;  // ReaderObject::GetCurrentPositionTime() after the call
   std::string current_file;
+  uint64_t size_bytes = 0;    // GetArchiveSize
+  uint64_t recording_ms = 0;  // GetArchiveSize
 };
 
 class ArchiveReaderSession {
@@ -66,29 +69,35 @@ class ArchiveReaderSession {
 
   const ReaderConfig& Config() const { return config_; }
 
-  // Same logic as the server-side ArchiveL::Seek wrapper.
+  // ---- ArchiveManager API ----
   ReadResult Seek(uint64_t time_ms, bool next);
-  // Open one specific file instead of seeking by channel/time.
-  ReadResult OpenFile(const std::string& utf8_path, uint64_t time_ms);
   // Calls GetNextData `calls` times (stops early at end of data).
   ReadResult GetNext(ReadDataType type, int calls);
+  ReadResult GetPrev(ReadDataType type);
   ReadResult GetGop(bool target_only);
   ReadResult GetChunk(bool target_only);
-  ReadResult NearestFiles(uint64_t time_ms, bool next, bool include_current);
-  ReadResult TimeInfo(uint64_t begin_ms, uint64_t end_ms);
   // Seek, then GetNextData until `max_frames` video frames are read or data ends.
   ReadResult SeekAndRead(uint64_t time_ms, bool next, size_t max_frames);
+  ReadResult RecordTime(uint64_t begin_ms, uint64_t end_ms);
+  ReadResult ArchiveSize(uint64_t begin_ms, uint64_t end_ms);
+
+  // ---- Low level (no ArchiveManager equivalent) ----
+  // Open one specific file with ReaderObject; later GetNext/GetGop calls continue from it.
+  ReadResult OpenFile(const std::string& utf8_path, uint64_t time_ms);
+  ReadResult NearestFiles(uint64_t time_ms, bool next, bool include_current);
 
   bool HasReader() const { return reader_ != nullptr; }
 
  private:
   ReaderConfig config_;
-  std::unique_ptr<ReaderWorker> worker_;
   std::shared_ptr<ReaderObject> reader_;
   size_t group_counter_ = 0;
+  unsigned char cseq_ = 0;
 
   void FillPosition(ReadResult& r) const;
-  bool SeekImpl(uint64_t time_ms, bool next, std::string& log);
 };
+
+// Joins ArchiveManager's worker threads (ArchiveManager::Destroy) if it was used. Call once at exit.
+void ShutdownArchiveManager();
 
 }  // namespace tester
