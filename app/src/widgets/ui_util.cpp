@@ -18,9 +18,11 @@ void HelpMarker(const char* text) {
   }
 }
 
-std::optional<uint64_t> TimeInput(const char* label, std::string& text, float width) {
+std::optional<uint64_t> TimeInput(const char* label, std::string& text, float width, bool* editing) {
   ImGui::SetNextItemWidth(width);
   ImGui::InputTextWithHint(label, "epoch ms or YYYY-MM-DD HH:MM:SS[.mmm][Z]", &text);
+  if (editing)
+    *editing = ImGui::IsItemActive();
   auto value = tester::ParseTime(text);
   ImGui::SameLine();
   if (value) {

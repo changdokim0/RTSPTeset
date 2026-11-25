@@ -63,6 +63,11 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
   - **Meta boxes** draws ONVIF bounding boxes from the metadata stream.
   - **Playback stats** shows call and decode timings, and the timestamp regressions and `GetPrevData` fallbacks found while playing.
 
+  - **Shared position with Archive Reader**: the timeline and the ArchiveManager API point at the same time.
+    - When the timeline moves (click, drag, step, playback), the **Time** field follows it, unless you are typing in it.
+    - When a record from an API result is shown (Seek+Read, GetNextData, table row, ...), the timeline marker moves to it,
+      and **▶ / ◀ / step** continue from there.
+
   The player uses its own `ReaderObject`s, so it never moves the reader used by the panel. With HW decode, D3D11VA decodes each frame, which is copied to compact NV12 (P010 for 10-bit) and converted on the GPU when shown.
 - **File Analysis**: checks the loaded file for errors and warnings, such as:
   - timestamps going backwards

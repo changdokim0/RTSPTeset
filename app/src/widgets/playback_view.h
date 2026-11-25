@@ -39,6 +39,13 @@ class PlaybackView {
   float ControlsHeight() const;
   std::string PictureInfo() const;
 
+  // Shared position with the Archive Reader panel. SetCursor: a record shown from an API result moves
+  // the timeline marker there, and Play / Reverse / Step start from it. CursorVersion changes whenever
+  // the position changes (timeline click / drag / step / playback / SetCursor).
+  void SetCursor(uint64_t ms);
+  uint64_t CursorMs() const { return shown_ms_; }
+  uint64_t CursorVersion() const { return cursor_version_; }
+
   // Timeline click: show the frame at `ms` (also used by the self test).
   void RequestPeek(uint64_t ms);
   void RequestScrub(uint64_t ms);  // while dragging: I-frame preview, one request in flight
@@ -72,6 +79,7 @@ class PlaybackView {
   Mode mode_ = Mode::Paused;
   int speed_index_ = 3;  // 1x
   uint64_t shown_ms_ = 0;
+  uint64_t cursor_version_ = 0;
   int shown_w_ = 0, shown_h_ = 0;
   bool shown_hw_ = false;
   bool shown_p010_ = false;

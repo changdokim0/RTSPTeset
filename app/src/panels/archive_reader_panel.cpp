@@ -67,6 +67,13 @@ void ArchiveReaderPanel::Draw(AppContext& ctx) {
     cfg.channel_id = ctx.settings.archive.channel_id;
     cfg.profile = ctx.settings.archive.profile;
     ctx.playback.Sync(cfg, ctx.settings.archive.hw_decode, ctx.device);
+    // Shared position: 'Time' follows the timeline / playback position (also while this panel is
+    // hidden), except while it is being edited.
+    if (ctx.playback.CursorVersion() != cursor_version_ && !time_editing_) {
+      cursor_version_ = ctx.playback.CursorVersion();
+      if (ctx.playback.CursorMs() != 0)
+        ctx.settings.archive.seek_time = std::to_string(ctx.playback.CursorMs());
+    }
   }
   if (auto r = task_.TakeIfReady()) {
     Entry e;
@@ -177,8 +184,8 @@ void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
   ImGui::SameLine();
   ImGui::TextDisabled("timeline + playback controls are under the Frame Preview picture");
 
-  // ---- position ----
-  auto time = ui::TimeInput("Time", a.seek_time);
+  // ---- position (shared with the timeline, see Draw) ----
+  auto time = ui::TimeInput("Time", a.seek_time, 260.0f, &time_editing_);
   ImGui::SameLine();
   if (ImGui::SmallButton("Now"))
     a.seek_time = std::to_string(tester::NowEpochMs());
@@ -353,8 +360,10 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
       if (e.prefix > 0)
         ImGui::TextDisabled("(starts with a P-frame: %zu earlier frame(s) from its I-frame were fetched separately for the preview)", e.prefix);
       if (table_.Draw("reader_records", r.records)) {
-        if (auto sel = table_.Selected())
+        if (auto sel = table_.Selected()) {
           ctx.preview.Show(Name(), e.decode_records, e.prefix + *sel);
+          ctx.playback.SetCursor(r.records[*sel].timestamp_ms);
+        }
       }
       ImGui::EndTabItem();
     }
@@ -427,4 +436,6 @@ void ArchiveReaderPanel::ShowRow(AppContext& ctx, const Entry& e, size_t row) {
     return;
   table_.Select(row);
   ctx.preview.Show(Name(), e.decode_records, e.prefix + row);
+  // Same channel as the timeline: move its marker / play position to the shown record.
+  ctx.playback.SetCursor(e.result.records[row].timestamp_ms);
 }

@@ -13,7 +13,8 @@ void HelpMarker(const char* text);
 
 // Time text box (epoch ms / seconds / "YYYY-MM-DD HH:MM:SS[.mmm][Z]") with a parsed preview line.
 // Returns the parsed value (nullopt when invalid or empty).
-std::optional<uint64_t> TimeInput(const char* label, std::string& text, float width = 260.0f);
+// `editing` (optional) receives whether the text field is being edited.
+std::optional<uint64_t> TimeInput(const char* label, std::string& text, float width = 260.0f, bool* editing = nullptr);
 
 // Native file dialogs; return UTF-8 path or empty when cancelled.
 std::string OpenFileDialog(const wchar_t* filter, const std::string& initial_dir);

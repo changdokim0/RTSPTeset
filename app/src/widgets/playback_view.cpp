@@ -127,6 +127,8 @@ void PlaybackView::Present(const tester::YuvFramePtr& f, ID3D11Device* device, I
   std::string err;
   if (!converter_.ConvertFrame(device, context, *f, err))
     return;
+  if (shown_ms_ != f->timestamp_ms)
+    ++cursor_version_;
   shown_ms_ = f->timestamp_ms;
   shown_w_ = f->width;
   shown_h_ = f->height;
@@ -465,6 +467,15 @@ void PlaybackView::DrawStats() {
                      static_cast<unsigned long long>(st.ts_regressions), static_cast<unsigned long long>(st.gaps),
                      static_cast<unsigned long long>(st.prev_fallbacks));
   ImGui::TextDisabled("player: %s", player_->Status().c_str());
+}
+
+void PlaybackView::SetCursor(uint64_t ms) {
+  if (ms == 0 || ms == shown_ms_)
+    return;
+  if (mode_ != Mode::Paused)
+    Pause();
+  shown_ms_ = ms;  // the Frame Preview shows the record; Play / Step continue from here
+  ++cursor_version_;
 }
 
 void PlaybackView::RequestScrub(uint64_t ms) {

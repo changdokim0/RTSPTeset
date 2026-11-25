@@ -51,4 +51,6 @@ class ArchiveReaderPanel : public Panel {
   int read_frames_ = 300;
   bool include_current_ = true;
   bool initialized_ = false;
+  uint64_t cursor_version_ = 0;  // last timeline position copied into the Time field
+  bool time_editing_ = false;
 };

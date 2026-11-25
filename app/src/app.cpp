@@ -128,8 +128,20 @@ void App::Frame(bool& quit) {
       breakdown += b;
     }
   };
-  if (selftest && ctx_.playback.SelfTestStep(tester::WideToUtf8((ctx_.settings_path.parent_path() / L"selftest.log").wstring())))
-    quit = true;
+  if (selftest) {
+    const std::string log_path = tester::WideToUtf8((ctx_.settings_path.parent_path() / L"selftest.log").wstring());
+    if (ctx_.playback.SelfTestStep(log_path)) {
+      // Shared position: the Archive Reader 'Time' field must follow the timeline.
+      FILE* f = nullptr;
+      if (fopen_s(&f, log_path.c_str(), "a") == 0 && f) {
+        const std::string expect = std::to_string(ctx_.playback.CursorMs());
+        fprintf(f, "sync: timeline %s, Archive Reader Time '%s' -> %s\n", expect.c_str(), ctx_.settings.archive.seek_time.c_str(),
+                ctx_.settings.archive.seek_time == expect ? "OK" : "MISMATCH");
+        fclose(f);
+      }
+      quit = true;
+    }
+  }
   if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) {
     file_panel_->visible = true;
     file_panel_->RequestOpenDialog();
