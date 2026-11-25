@@ -55,6 +55,22 @@ TEST(OnvifMeta, NoTransformationMeansNormalized) {
   EXPECT_NEAR(boxes[0].bottom, 0.5f, 1e-6f);
 }
 
+TEST(OnvifMeta, ReportsMotionSource) {
+  const char* motion =
+      "<tt:MetadataStream><tt:VideoAnalytics><tt:Frame><tt:Extension><bz:MotionSource type=\"ServerSideMD\"/></tt:Extension>"
+      "<tt:Transformation><tt:Translate x=\"-1.0\" y=\"1.0\"/><tt:Scale x=\"0.003125\" y=\"-0.005556\"/></tt:Transformation>"
+      "<tt:Object ObjectId=\"7\"><tt:Appearance><tt:Shape><tt:BoundingBox left=\"320\" top=\"180\" right=\"640\" bottom=\"360\"/>"
+      "</tt:Shape></tt:Appearance></tt:Object></tt:Frame></tt:VideoAnalytics></tt:MetadataStream>";
+  std::string source = "x";
+  auto boxes = ParseOnvifBoxes(motion, &source);
+  EXPECT_EQ(source, "ServerSideMD");
+  ASSERT_EQ(boxes.size(), 1u);
+  EXPECT_NEAR(boxes[0].left, 0.5f, 0.01f);  // 640x360 space
+  EXPECT_NEAR(boxes[0].bottom, 1.0f, 0.01f);
+  ParseOnvifBoxes("<tt:MetadataStream><tt:Frame/></tt:MetadataStream>", &source);
+  EXPECT_EQ(source, "");  // analytics
+}
+
 TEST(OnvifMeta, GarbageDoesNotCrash) {
   EXPECT_TRUE(ParseOnvifBoxes("").empty());
   EXPECT_TRUE(ParseOnvifBoxes("<a><b").empty());

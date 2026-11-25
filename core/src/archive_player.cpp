@@ -326,7 +326,9 @@ bool ArchivePlayer::ReadForward() {
     const uint64_t ts = d->time_info.ToMilliSeconds();
     if (d->type == Pnx::Media::MediaType::MetaData) {
       std::string_view text(reinterpret_cast<const char*>(d->data->data()), d->data->dataSize());
-      MetaFrame mf{ts, ParseOnvifBoxes(text)};
+      MetaFrame mf;
+      mf.timestamp_ms = ts;
+      mf.boxes = ParseOnvifBoxes(text, &mf.source);
       std::lock_guard<std::mutex> lock(mtx_);
       meta_out_.push_back(std::move(mf));
       while (meta_out_.size() > 4000)

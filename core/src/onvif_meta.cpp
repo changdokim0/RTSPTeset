@@ -69,7 +69,9 @@ float Attr(const Tag& t, const char* key, float def) {
 
 }  // namespace
 
-std::vector<MetaBox> ParseOnvifBoxes(std::string_view xml) {
+std::vector<MetaBox> ParseOnvifBoxes(std::string_view xml, std::string* source) {
+  if (source)
+    source->clear();
   struct RawBox {
     MetaBox box;
     float l = 0, t = 0, r = 0, b = 0;
@@ -104,7 +106,10 @@ std::vector<MetaBox> ParseOnvifBoxes(std::string_view xml) {
     if (raw_tag.size() > 1 && (raw_tag[1] == '?' || raw_tag[1] == '!'))
       continue;
     Tag tag = ParseTag(raw_tag);
-    if (tag.name == "Translate" && !tag.closing) {
+    if (tag.name == "MotionSource" && !tag.closing && source) {
+      auto it = tag.attrs.find("type");
+      *source = it != tag.attrs.end() && !it->second.empty() ? it->second : "motion";
+    } else if (tag.name == "Translate" && !tag.closing) {
       tx = Attr(tag, "x", tx);
       ty = Attr(tag, "y", ty);
     } else if (tag.name == "Scale" && !tag.closing) {

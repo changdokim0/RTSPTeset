@@ -14,6 +14,7 @@ namespace {
 constexpr double kSpeeds[] = {0.125, 0.25, 0.5, 1.0, 2.0, 4.0, 8.0, 16.0};
 constexpr int kSpeedCount = static_cast<int>(sizeof(kSpeeds) / sizeof(kSpeeds[0]));
 const char* kSpeedLabels[] = {"1/8x", "1/4x", "1/2x", "1x", "2x", "4x", "8x", "16x"};
+constexpr size_t kMaxLabelledBoxes = 16;  // more boxes than this: label only the one under the mouse
 constexpr double kGapJumpMs = 2000;  // forward: a recording gap larger than this is skipped instantly
 
 std::string TimeAndEpoch(uint64_t ms) { return tester::FormatLocal(ms) + " | " + std::to_string(ms); }
@@ -190,27 +191,68 @@ void PlaybackView::DrawPicture(ImVec2 size, bool fit) {
   if (!show_boxes_ || meta_.empty())
     return;
 
-  // Metadata of the shown frame: latest metadata at or slightly after it, not older than 1 s.
-  const tester::MetaFrame* best = nullptr;
+  // Metadata of the shown frame, per source (analytics and server motion detection are separate
+  // streams in one recording): latest metadata at or slightly after it, not older than 1 s.
+  std::vector<const tester::MetaFrame*> frames;
   for (auto it = meta_.rbegin(); it != meta_.rend(); ++it) {
-    if (it->timestamp_ms <= shown_ms_ + 50 && it->timestamp_ms + 1000 >= shown_ms_) {
-      best = &*it;
-      break;
-    }
+    if (it->timestamp_ms > shown_ms_ + 50 || it->timestamp_ms + 1000 < shown_ms_)
+      continue;
+    const bool seen = std::any_of(frames.begin(), frames.end(), [&](const tester::MetaFrame* f) { return f->source == it->source; });
+    if (!seen)
+      frames.push_back(&*it);
   }
-  if (!best)
+  if (frames.empty())
     return;
   const ImVec2 p0 = ImGui::GetItemRectMin(), p1 = ImGui::GetItemRectMax();
   const float w = p1.x - p0.x, h = p1.y - p0.y;
+  const ImVec2 mouse = ImGui::GetIO().MousePos;
+  const bool picture_hovered = ImGui::IsItemHovered();
+  size_t total = 0;
+  for (const auto* f : frames)
+    total += f->boxes.size();
+  // Many objects: labels would cover each other, so only the box under the mouse is labelled.
+  const bool all_labels = total <= kMaxLabelledBoxes;
   ImDrawList* dl = ImGui::GetWindowDrawList();
-  for (const auto& b : best->boxes) {
-    const ImVec2 a(p0.x + b.left * w, p0.y + b.top * h), c(p0.x + b.right * w, p0.y + b.bottom * h);
-    dl->AddRect(a, c, IM_COL32(255, 210, 0, 230), 0.0f, 0, 2.0f);
-    std::string label = b.type.empty() ? ("#" + b.object_id) : (b.type + " #" + b.object_id);
+  auto label_of = [](const tester::MetaBox& b, const std::string& source) {
+    std::string label = b.type.empty() ? (source.empty() ? "#" : source + " #") + b.object_id : b.type + " #" + b.object_id;
     if (b.likelihood >= 0)
       label += " " + std::to_string(static_cast<int>(b.likelihood * 100)) + "%";
-    dl->AddText(ImVec2(a.x + 2, a.y - ImGui::GetTextLineHeight() - 1), IM_COL32(255, 210, 0, 255), label.c_str());
+    return label;
+  };
+  const tester::MetaBox* hovered = nullptr;
+  const tester::MetaFrame* hovered_frame = nullptr;
+  float hovered_area = 0;
+  for (const auto* f : frames) {
+    const bool motion = !f->source.empty();
+    const ImU32 color = motion ? IM_COL32(0, 220, 255, 220) : IM_COL32(255, 210, 0, 230);
+    for (const auto& b : f->boxes) {
+      const ImVec2 a(p0.x + b.left * w, p0.y + b.top * h), c(p0.x + b.right * w, p0.y + b.bottom * h);
+      dl->AddRect(a, c, color, 0.0f, 0, motion ? 1.5f : 2.0f);
+      if (all_labels && !motion)
+        dl->AddText(ImVec2(a.x + 2, a.y - ImGui::GetTextLineHeight() - 1), color, label_of(b, f->source).c_str());
+      const float area = (c.x - a.x) * (c.y - a.y);
+      if (picture_hovered && mouse.x >= a.x && mouse.x <= c.x && mouse.y >= a.y && mouse.y <= c.y && (!hovered || area < hovered_area)) {
+        hovered = &b;
+        hovered_frame = f;
+        hovered_area = area;
+      }
+    }
   }
+  if (hovered) {  // smallest box under the mouse
+    const ImVec2 a(p0.x + hovered->left * w, p0.y + hovered->top * h), c(p0.x + hovered->right * w, p0.y + hovered->bottom * h);
+    dl->AddRect(a, c, IM_COL32(255, 255, 255, 255), 0.0f, 0, 2.5f);
+    ImGui::SetTooltip("%s\n%s", label_of(*hovered, hovered_frame->source).c_str(),
+                      hovered_frame->source.empty() ? "analytics" : hovered_frame->source.c_str());
+  }
+  // Summary, top-left of the picture.
+  std::string summary;
+  for (const auto* f : frames)
+    summary += (summary.empty() ? "" : " | ") + (f->source.empty() ? std::string("analytics") : f->source) + " " + std::to_string(f->boxes.size());
+  if (!all_labels)
+    summary += "  (labels on hover)";
+  dl->AddRectFilled(ImVec2(p0.x, p0.y), ImVec2(p0.x + ImGui::CalcTextSize(summary.c_str()).x + 8, p0.y + ImGui::GetTextLineHeight() + 4),
+                    IM_COL32(0, 0, 0, 160));
+  dl->AddText(ImVec2(p0.x + 4, p0.y + 2), IM_COL32(255, 255, 255, 230), summary.c_str());
 }
 
 float PlaybackView::ControlsHeight() const {
