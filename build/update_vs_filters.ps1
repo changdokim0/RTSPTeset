@@ -63,10 +63,21 @@ foreach ($p in $projects) {
   $ns = New-Object System.Xml.XmlNamespaceManager($proj.NameTable)
   $ns.AddNamespace('m', 'http://schemas.microsoft.com/developer/msbuild/2003')
 
+  $projDir = Split-Path -Parent $projPath
   $entries = @()
   foreach ($type in $itemTypes) {
-    foreach ($node in $proj.SelectNodes("//m:ItemGroup/m:$type", $ns)) {
-      $include = $node.GetAttribute('Include')
+    # Visual Studio matches filter entries to items by their literal path, so wildcard items
+    # (e.g. ..\modules\archive_manager\*.cc) are expanded to one entry per file here.
+    $includes = foreach ($node in $proj.SelectNodes("//m:ItemGroup/m:$type", $ns)) {
+      $inc = $node.GetAttribute('Include')
+      if ($inc -match '[*?]') {
+        $dir = Split-Path -Parent $inc
+        Get-ChildItem -Path (Join-Path $projDir $dir) -Filter (Split-Path -Leaf $inc) -File | Sort-Object Name | ForEach-Object { Join-Path $dir $_.Name }
+      } else {
+        $inc
+      }
+    }
+    foreach ($include in $includes) {
       $filter = $null
       foreach ($r in $p.Rules) {
         if ($include -match $r.Match) {

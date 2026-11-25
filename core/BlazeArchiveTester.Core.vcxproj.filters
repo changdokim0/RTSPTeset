@@ -61,13 +61,64 @@
     <ClCompile Include="src\yuv_convert.cpp">
       <Filter>Decode</Filter>
     </ClCompile>
-    <ClCompile Include="..\modules\archive_manager\*.cc">
+    <ClCompile Include="..\modules\archive_manager\archive_define.cc">
       <Filter>Module Under Test (read-only)\archive_manager</Filter>
     </ClCompile>
-    <ClCompile Include="..\modules\archive_manager\modules\*.cc">
+    <ClCompile Include="..\modules\archive_manager\archive_manager.cc">
+      <Filter>Module Under Test (read-only)\archive_manager</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\archive_chunk_buffer.cc">
       <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
     </ClCompile>
-    <ClCompile Include="..\modules\archive_manager\osal\*.cc">
+    <ClCompile Include="..\modules\archive_manager\modules\archive_object_buffer.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\archive_util.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\archive_worker.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\bitrate_monitor.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\chunk_header_pool.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\data_loader.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\file_indexer.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\file_searcher.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\file_write_index_info.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\file_write_indexer.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\io_worker.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\raid_write_optimizer.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\reader_object.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\reader_stream_chunk.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\reader_worker.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\modules\stream_cryptor.cc">
+      <Filter>Module Under Test (read-only)\archive_manager\modules</Filter>
+    </ClCompile>
+    <ClCompile Include="..\modules\archive_manager\osal\platform_file.cc">
       <Filter>Module Under Test (read-only)\archive_manager\osal</Filter>
     </ClCompile>
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc">
@@ -117,13 +168,73 @@
     <ClInclude Include="include\tester\yuv_convert.h">
       <Filter>Decode</Filter>
     </ClInclude>
-    <ClInclude Include="..\modules\archive_manager\includes\*.h">
+    <ClInclude Include="..\modules\archive_manager\includes\archive_define.h">
       <Filter>Module Under Test (read-only)\archive_manager\includes</Filter>
     </ClInclude>
-    <ClInclude Include="..\modules\archive_manager\modules\includes\*.h">
+    <ClInclude Include="..\modules\archive_manager\includes\archive_manager.h">
+      <Filter>Module Under Test (read-only)\archive_manager\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\includes\archive_object.h">
+      <Filter>Module Under Test (read-only)\archive_manager\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\archive_chunk_buffer.h">
       <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
     </ClInclude>
-    <ClInclude Include="..\modules\archive_manager\osal\includes\*.h">
+    <ClInclude Include="..\modules\archive_manager\modules\includes\archive_fileinfo.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\archive_object_buffer.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\archive_util.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\archive_worker.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\bitrate_monitor.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\chunk_header_pool.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\data_loader.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\file_indexer.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\file_searcher.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\file_write_index_info.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\file_write_indexer.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\io_worker.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\raid_write_optimizer.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\reader_object.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\reader_stream_chunk.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\reader_worker.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\modules\includes\stream_cryptor.h">
+      <Filter>Module Under Test (read-only)\archive_manager\modules\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\osal\includes\data_file_handle.h">
+      <Filter>Module Under Test (read-only)\archive_manager\osal\includes</Filter>
+    </ClInclude>
+    <ClInclude Include="..\modules\archive_manager\osal\includes\platform_file.h">
       <Filter>Module Under Test (read-only)\archive_manager\osal\includes</Filter>
     </ClInclude>
     <ClInclude Include="..\modules\blaze_logger\blaze_logger.h">

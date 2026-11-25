@@ -7,6 +7,8 @@ Test harness for the **archive_manager** read path (`modules/archive_manager`) a
 >
 > To update it, copy the upstream folder over `modules/archive_manager/` as is:
 > - All `*.cc` files are picked up automatically, using the same globs as its `CMakeLists.txt`.
+> - If upstream added or removed files, run `build\update_vs_filters.ps1` so they show in their folders in
+>   Solution Explorer. They build either way.
 > - The extra `#define ARCHIVE_MANAGER_API` line is no longer needed. `build/Common.props` defines `ARCHIVE_MANAGER_EXPORTS`.
 > - Missing upstream headers are stood in by `build/compat/`. See the README there.
 
