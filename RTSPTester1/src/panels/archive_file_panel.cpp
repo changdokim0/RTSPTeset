@@ -20,7 +20,7 @@ void ArchiveFilePanel::StartLoad(AppContext& ctx, const std::string& path) {
   ctx.settings.archive.last_file = path;
   ctx.settings.archive.last_open_dir = tester::WideToUtf8(std::filesystem::path(tester::Utf8ToWide(path)).parent_path().wstring());
   ctx.SaveSettings();
-  const int profile = ctx.settings.archive.profile;
+  const int profile = file_profile_;
   const uint64_t max_records = ctx.settings.archive.max_records;
   load_task_.Start([path, profile, max_records]() {
     LoadOutput out;
@@ -71,9 +71,9 @@ void ArchiveFilePanel::Draw(AppContext& ctx) {
       ImGui::SameLine();
       ImGui::SetNextItemWidth(110);
       const char* profiles[] = {"Auto", "Primary", "Secondary", "Tertiary"};
-      int prof = std::clamp(ctx.settings.archive.profile, 0, 3);
+      int prof = std::clamp(file_profile_, 0, 3);
       if (ImGui::Combo("Profile", &prof, profiles, 4))
-        ctx.settings.archive.profile = prof;
+        file_profile_ = prof;  // independent of the Archive Reader profile
     }
 
     if (busy) {

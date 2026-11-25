@@ -347,3 +347,26 @@ TEST(ArchiveReaderData, NoCallThrowsEvenAfterFailedSeek) {
   run("NearestFiles", [&] { return s.NearestFiles(t, false, true); });
   run("OpenFile(missing)", [&] { return s.OpenFile("Z:/no/such/file.dat", t); });
 }
+
+// A Seek after the end of the recording fails, suggests the nearest earlier recording, and
+// seeking to that suggestion returns frames.
+TEST(ArchiveReaderData, FailedSeekSuggestsNearestRecording) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  const uint64_t now = NowEpochMs();
+  auto r = s.Seek(now, true);  // nothing is recorded "now"
+  ASSERT_FALSE(r.ok);
+  EXPECT_FALSE(r.hint.empty());
+  ASSERT_GT(r.suggest_prev_ms, 0u) << r.hint;
+  EXPECT_LE(r.suggest_prev_ms, now);
+  auto rr = s.SeekAndRead(r.suggest_prev_ms, true, 10);
+  ASSERT_TRUE(rr.ok) << rr.message;
+  EXPECT_FALSE(rr.records.empty());
+
+  ReaderConfig autocfg = env.config;
+  autocfg.profile = 0;  // Auto
+  ArchiveReaderSession sa(autocfg);
+  auto ra = sa.Seek(env.time_ms, false);
+  EXPECT_FALSE(ra.ok);
+  EXPECT_NE(ra.hint.find("Auto"), std::string::npos) << ra.hint;
+}

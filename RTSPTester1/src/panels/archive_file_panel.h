@@ -36,4 +36,5 @@ class ArchiveFilePanel : public Panel {
   bool open_dialog_requested_ = false;
   bool initialized_ = false;
   bool show_analysis_ = true;
+  int file_profile_ = 1;  // ReaderObject profile for direct file loads (not shared with the reader panel)
 };

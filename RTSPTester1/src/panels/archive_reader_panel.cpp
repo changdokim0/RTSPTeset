@@ -109,6 +109,10 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   int prof = std::clamp(a.profile, 0, 3);
   if (ImGui::Combo("Profile##reader", &prof, profiles, 4))
     a.profile = prof;
+  if (a.profile == 0) {
+    ImGui::SameLine();
+    ImGui::TextColored(ui::ColorWarn(), "Auto never matches archive files - select Primary or Secondary");
+  }
 }
 
 void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
@@ -256,6 +260,26 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
   ui::StatusText(r.ok, r.operation + " -> " + r.message);
   ImGui::TextDisabled("elapsed %.1f ms | position %llu (%s) | file %s", r.elapsed_ms, static_cast<unsigned long long>(r.position_ms),
                       r.position_ms ? tester::FormatLocal(r.position_ms).c_str() : "-", r.current_file.empty() ? "-" : r.current_file.c_str());
+  if (!r.hint.empty())
+    ImGui::TextColored(r.ok ? ui::ColorDim() : ui::ColorWarn(), "%s", r.hint.c_str());
+  if (r.suggest_prev_ms || r.suggest_next_ms) {
+    auto& a = ctx.settings.archive;
+    const size_t n = static_cast<size_t>(read_frames_);
+    auto jump = [&](const char* label, uint64_t t) {
+      char text[160];
+      snprintf(text, sizeof(text), "%s: %s (Seek+Read)", label, tester::FormatLocal(t).c_str());
+      if (ImGui::Button(text) && !task_.Busy()) {
+        a.seek_time = std::to_string(t);
+        Run(ctx, [t, n](auto& s) { return s.SeekAndRead(t, true, n); });
+      }
+    };
+    if (r.suggest_prev_ms)
+      jump("Nearest recording before", r.suggest_prev_ms);
+    if (r.suggest_prev_ms && r.suggest_next_ms)
+      ImGui::SameLine();
+    if (r.suggest_next_ms)
+      jump("Nearest recording after", r.suggest_next_ms);
+  }
   if (r.chunk_begin_ms || r.chunk_end_ms)
     ImGui::TextDisabled("chunk %llu ~ %llu (%s ~ %s)", static_cast<unsigned long long>(r.chunk_begin_ms),
                         static_cast<unsigned long long>(r.chunk_end_ms), tester::FormatLocal(r.chunk_begin_ms).c_str(),

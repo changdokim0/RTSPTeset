@@ -148,8 +148,47 @@ ReadResult ArchiveReaderSession::SeekImpl(uint64_t time_ms, bool next) {
   r.message = r.ok ? "Seek ok" : "Seek failed";
   r.elapsed_ms = sw.ElapsedMs();
   FillPosition(r);
+  if (r.ok)
+    r.hint = "Seek only positions the reader. Fetch frames with GetNextData / GetStreamGop (or use Seek+Read), then click a row to preview it.";
+  else
+    SuggestNearest(time_ms, r);
   BLAZE_LOG_INFO("[Tester] {} -> {} ({:.1f} ms)", r.operation, r.ok, r.elapsed_ms);
   return r;
+}
+
+// Explains a failed Seek and proposes the nearest recordings (FileSearcher, read-only and cheap).
+void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const {
+  if (config_.profile == MediaProfile::kAuto) {
+    r.hint = "Profile is 'Auto': archive files are named *_primary / *_secondary, so nothing matches. Select Primary or Secondary.";
+    return;
+  }
+  auto nearest = [&](bool after) -> uint64_t {
+    uint64_t best = 0;
+    for (const auto& drive : config_.drives) {
+      try {
+        auto files = FileSearcher::GetNearestFileNames(ToPath(drive), ToPath(config_.base_directory), config_.channel_id, time_ms,
+                                                       MediaProfile(config_.profile), after ? kArchiveReadNext : kArchiveReadPrev, true);
+        if (!files)
+          continue;
+        for (const auto& f : *files) {
+          if (f.time_stamp_ == 0)
+            continue;
+          if (after ? (f.time_stamp_ > time_ms && (best == 0 || f.time_stamp_ < best))
+                    : (f.time_stamp_ <= time_ms && f.time_stamp_ > best))
+            best = f.time_stamp_;
+        }
+      } catch (...) {  // FileSearcher may throw on missing folders; a suggestion is optional
+      }
+    }
+    return best;
+  };
+  r.suggest_prev_ms = nearest(false);
+  r.suggest_next_ms = nearest(true);
+  if (r.suggest_prev_ms == 0 && r.suggest_next_ms == 0)
+    r.hint = "No recording file found for this channel/profile on the configured drives. Check Base directory (it must NOT end with the "
+             "channel id), Drives and Channel id.";
+  else
+    r.hint = "No data at this time. Jump to the nearest recording below.";
 }
 
 ReadResult ArchiveReaderSession::GetNextImpl(ReadDataType type, int calls) {
@@ -267,6 +306,7 @@ ReadResult ArchiveReaderSession::SeekAndReadImpl(uint64_t time_ms, bool next, si
     for (size_t i = before; i < r.records.size(); ++i)
       video += r.records[i].IsVideo() ? 1 : 0;
   }
+  r.hint = r.records.empty() ? "Seek succeeded but GetNextData returned nothing (end of data)." : "Click a video row to preview the frame.";
   r.message += "; " + std::to_string(calls) + " GetNextData call(s), " + std::to_string(video) + " video frame(s)" +
                (video < max_frames ? " (end of data)" : "");
   r.elapsed_ms = sw.ElapsedMs();

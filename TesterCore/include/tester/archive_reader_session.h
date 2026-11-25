@@ -59,6 +59,12 @@ struct ReadResult {
   std::string current_file;
   uint64_t size_bytes = 0;    // GetArchiveSize
   uint64_t recording_ms = 0;  // GetArchiveSize
+  // Guidance for the user (e.g. why a Seek found nothing / what to call next).
+  std::string hint;
+  // Filled when a Seek finds no data: start times (epoch ms) of the nearest recording files
+  // before / after the requested time (0 = none).
+  uint64_t suggest_prev_ms = 0;
+  uint64_t suggest_next_ms = 0;
   // Set when archive_manager threw instead of returning a failure (type: what()).
   // The call is reported as failed; the exception never escapes the session.
   std::string exception;
@@ -99,6 +105,7 @@ class ArchiveReaderSession {
   unsigned char cseq_ = 0;
 
   void FillPosition(ReadResult& r) const;
+  void SuggestNearest(uint64_t time_ms, ReadResult& r) const;
 
   // Unguarded implementations; the public methods wrap them and turn exceptions into results.
   ReadResult SeekImpl(uint64_t time_ms, bool next);
