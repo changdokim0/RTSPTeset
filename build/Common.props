@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Shared build settings for RTSPTester1 (app), TesterCore (lib) and TesterCore.Tests. -->
+<!-- Shared build settings for BlazeArchiveTester (app), BlazeArchiveTester.Core (lib) and BlazeArchiveTester.Tests. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <PropertyGroup>
     <RepoRoot>$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\'))</RepoRoot>
@@ -23,11 +23,11 @@
            copied as-is (the extra "#define ARCHIVE_MANAGER_API" line is no longer needed). -->
       <PreprocessorDefinitions>NOMINMAX;BLAZE_LOGGER_EXPORTS;ARCHIVE_MANAGER_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- build\compat: stand-ins for upstream headers that are not part of this repo (see build\compat\README.md). -->
-      <AdditionalIncludeDirectories>$(RepoRoot)TesterCore\include;$(RepoRoot)build\compat;$(RepoRoot)RTSPTester1\archive_manager\includes;$(RepoRoot)RTSPTester1\archive_manager\modules\includes;$(RepoRoot)RTSPTester1\archive_manager\osal\includes;$(RepoRoot)RTSPTester1\logs;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(RepoRoot)core\include;$(RepoRoot)build\compat;$(RepoRoot)modules\archive_manager\includes;$(RepoRoot)modules\archive_manager\modules\includes;$(RepoRoot)modules\archive_manager\osal\includes;$(RepoRoot)modules\blaze_logger;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(RepoRoot)lib\$(Configuration);$(RepoRoot)lib\$(Configuration)\openssl;$(RepoRoot)lib\$(Configuration)\ffmpeg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <!-- Libraries needed by anything that links TesterCore (archive_manager, FFmpeg, RTSP client). -->
+      <!-- Libraries needed by anything that links BlazeArchiveTester.Core (archive_manager, FFmpeg, RTSP client). -->
       <AdditionalDependencies>libcrypto.lib;libssl.lib;avcodec.lib;avutil.lib;ws2_32.lib;d3d11.lib;d3dcompiler.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>

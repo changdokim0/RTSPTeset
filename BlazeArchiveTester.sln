@@ -1,15 +1,15 @@
-
+﻿
 Microsoft Visual Studio Solution File, Format Version 12.00
 # Visual Studio Version 17
 VisualStudioVersion = 17.7.34221.43
 MinimumVisualStudioVersion = 10.0.40219.1
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "RTSPTester1", "RTSPTester1\RTSPTester1.vcxproj", "{A1E0C49C-E8F6-4EF6-8ABC-7AC4317510AE}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "BlazeArchiveTester", "app\BlazeArchiveTester.vcxproj", "{A1E0C49C-E8F6-4EF6-8ABC-7AC4317510AE}"
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "RTSPClient", "RTSP\RTSPClient.vcxproj", "{CE6CF4AD-B1DC-42E1-B0F3-E5CFF4452EC0}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "TesterCore", "TesterCore\TesterCore.vcxproj", "{4FA638EA-1279-4AFF-A7E7-3C6E0096B31C}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "BlazeArchiveTester.Core", "core\BlazeArchiveTester.Core.vcxproj", "{4FA638EA-1279-4AFF-A7E7-3C6E0096B31C}"
 EndProject
-Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "TesterCore.Tests", "TesterCore.Tests\TesterCore.Tests.vcxproj", "{D8777485-F262-46D3-A051-C23469965117}"
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "BlazeArchiveTester.Tests", "tests\BlazeArchiveTester.Tests.vcxproj", "{D8777485-F262-46D3-A051-C23469965117}"
 EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution

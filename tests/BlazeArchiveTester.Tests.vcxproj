@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -13,7 +13,7 @@
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
     <ProjectGuid>{D8777485-F262-46D3-A051-C23469965117}</ProjectGuid>
-    <RootNamespace>TesterCoreTests</RootNamespace>
+    <RootNamespace>BlazeArchiveTesterTests</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -64,7 +64,7 @@
     <ClCompile Include="..\third_party\googletest\googletest\src\gtest_main.cc" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\TesterCore\TesterCore.vcxproj">
+    <ProjectReference Include="..\core\BlazeArchiveTester.Core.vcxproj">
       <Project>{4FA638EA-1279-4AFF-A7E7-3C6E0096B31C}</Project>
     </ProjectReference>
     <ProjectReference Include="..\RTSP\RTSPClient.vcxproj">

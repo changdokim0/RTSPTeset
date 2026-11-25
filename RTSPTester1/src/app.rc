@@ -1,3 +1,0 @@
-#include "resource.h"
-
-IDI_APP ICON "..\\res\\RTSPTester1.ico"

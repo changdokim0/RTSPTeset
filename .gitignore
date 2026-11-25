@@ -77,16 +77,16 @@ x64/Release/*.pdb
 x64/Release/*.lib
 
 RTSP/x64
-RTSPTester1/x64
+RTSPTester1/
 lib/Debug/RTSPClientd*
 lib/Release/RTSPClientd*
 # --- RTSPTester local/generated files ---
 *.aps
 *.vcxproj.user
-RTSPTester1/logs/log.txt
+modules/blaze_logger/log.txt
 settings.ini
 imgui.ini
 x64/
-TesterCore/x64/
-TesterCore.Tests/x64/
+core/x64/
+tests/x64/
 build/obj/

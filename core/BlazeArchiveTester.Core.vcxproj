@@ -1,4 +1,4 @@
-<?xml version="1.0" encoding="utf-8"?>
+﻿<?xml version="1.0" encoding="utf-8"?>
 <Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <ItemGroup Label="ProjectConfigurations">
     <ProjectConfiguration Include="Debug|x64">
@@ -13,7 +13,7 @@
   <PropertyGroup Label="Globals">
     <VCProjectVersion>17.0</VCProjectVersion>
     <ProjectGuid>{4FA638EA-1279-4AFF-A7E7-3C6E0096B31C}</ProjectGuid>
-    <RootNamespace>TesterCore</RootNamespace>
+    <RootNamespace>BlazeArchiveTesterCore</RootNamespace>
     <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
   </PropertyGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
@@ -76,13 +76,13 @@
   <!-- Module under test (read-only). Same globs as archive_manager/CMakeLists.txt, so a freshly copied
        upstream archive_manager builds without editing this project. -->
   <ItemGroup Label="Module under test (read-only)">
-    <ClCompile Include="..\RTSPTester1\archive_manager\*.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\modules\*.cc" />
-    <ClCompile Include="..\RTSPTester1\archive_manager\osal\*.cc" />
-    <ClInclude Include="..\RTSPTester1\archive_manager\includes\*.h" />
-    <ClInclude Include="..\RTSPTester1\archive_manager\modules\includes\*.h" />
-    <ClInclude Include="..\RTSPTester1\archive_manager\osal\includes\*.h" />
-    <ClCompile Include="..\RTSPTester1\logs\blaze_logger.cc" />
+    <ClCompile Include="..\modules\archive_manager\*.cc" />
+    <ClCompile Include="..\modules\archive_manager\modules\*.cc" />
+    <ClCompile Include="..\modules\archive_manager\osal\*.cc" />
+    <ClInclude Include="..\modules\archive_manager\includes\*.h" />
+    <ClInclude Include="..\modules\archive_manager\modules\includes\*.h" />
+    <ClInclude Include="..\modules\archive_manager\osal\includes\*.h" />
+    <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>

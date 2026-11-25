@@ -1,11 +1,11 @@
 # BLAZE Archive Tester
 
-Test harness for the **archive_manager** read path (`RTSPTester1/archive_manager`) and for RTSP streaming load.
+Test harness for the **archive_manager** read path (`modules/archive_manager`) and for RTSP streaming load.
 
-> `RTSPTester1/archive_manager/` (and `RTSPTester1/logs/blaze_logger.*`) is the module under test, copied from another
+> `modules/archive_manager/` (and `modules/blaze_logger/`) is the module under test, copied from another
 > project. **Do not modify it here.** The tester only calls its public API. If you find a bug in it, fix it upstream.
 >
-> To update it, copy the upstream folder over `RTSPTester1/archive_manager/` as is:
+> To update it, copy the upstream folder over `modules/archive_manager/` as is:
 > - All `*.cc` files are picked up automatically, using the same globs as its `CMakeLists.txt`.
 > - The extra `#define ARCHIVE_MANAGER_API` line is no longer needed. `build/Common.props` defines `ARCHIVE_MANAGER_EXPORTS`.
 > - Missing upstream headers are stood in by `build/compat/`. See the README there.
@@ -14,19 +14,20 @@ Test harness for the **archive_manager** read path (`RTSPTester1/archive_manager
 
 | Path | What |
 |---|---|
-| `TesterCore/` | Static lib, no UI. Wraps archive_manager / FFmpeg / RTSP client into testable pieces. Also compiles the archive_manager sources unmodified. |
-| `RTSPTester1/src/` | Dear ImGui (Win32 + D3D11) application → `x64/<Config>/BLAZE ARCHIVE TESTER.exe` |
-| `TesterCore.Tests/` | GoogleTest suite → `x64/<Config>/TesterCore.Tests.exe` |
+| `core/` | `BlazeArchiveTester.Core` static lib, no UI. Wraps archive_manager / FFmpeg / RTSP client into testable pieces. Also compiles the archive_manager sources unmodified. |
+| `app/` | Dear ImGui (Win32 + D3D11) application → `x64/<Config>/BlazeArchiveTester.exe` |
+| `tests/` | GoogleTest suite → `x64/<Config>/BlazeArchiveTester.Tests.exe` |
+| `modules/` | Modules under test, copied unmodified from upstream: `archive_manager`, `blaze_logger` |
 | `RTSP/` | RTSP client library (`lib/<Config>/RTSPClient[d].lib`) |
 | `third_party/` | Dear ImGui v1.91.5-docking, GoogleTest v1.15.2 (only the files we build) |
 | `build/Common.props` | Shared include paths, output dirs, link libs |
 
 ## Build
 
-Open `RTSPTester1.sln` in Visual Studio 2022 (x64, Debug or Release) and build the solution, or run:
+Open `BlazeArchiveTester.sln` in Visual Studio 2022 (x64, Debug or Release) and build the solution, or run:
 
 ```
-MSBuild RTSPTester1.sln -p:Configuration=Release -p:Platform=x64 -m
+MSBuild BlazeArchiveTester.sln -p:Configuration=Release -p:Platform=x64 -m
 ```
 
 The executables are written to `x64\<Config>\`, next to the FFmpeg / OpenSSL DLLs that are already there.
@@ -89,7 +90,7 @@ If the variable is not set, the credentials part is removed from the URL.
 ## Tests
 
 ```
-x64\Release\TesterCore.Tests.exe
+x64\Release\BlazeArchiveTester.Tests.exe
 ```
 
 Unit tests need no data. The archive regression tests are skipped unless these environment variables are set:
@@ -105,7 +106,7 @@ Unit tests need no data. The archive regression tests are skipped unless these e
 
 ## Adding a new test
 
-- **UI test**: derive from `Panel` (`RTSPTester1/src/app_context.h`), implement `Name()` and `Draw()`, and register it in
-  `App::App()` (`RTSPTester1/src/app.cpp`). Put the logic in `TesterCore`, so that it can also be unit tested.
-- **Automated test**: add a `TEST(...)` to `TesterCore.Tests`. If the test needs real data, read the location from an
+- **UI test**: derive from `Panel` (`app/src/app_context.h`), implement `Name()` and `Draw()`, and register it in
+  `App::App()` (`app/src/app.cpp`). Put the logic in `core/` (`BlazeArchiveTester.Core`), so that it can also be unit tested.
+- **Automated test**: add a `TEST(...)` to `tests/`. If the test needs real data, read the location from an
   environment variable and `GTEST_SKIP()` when the variable is not set.
