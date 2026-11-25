@@ -1,0 +1,311 @@
+#include "panels/archive_reader_panel.h"
+
+#include <algorithm>
+
+#include "imgui.h"
+#include "tester/time_util.h"
+#include "widgets/analysis_view.h"
+#include "widgets/ui_util.h"
+
+namespace {
+const wchar_t kArchiveFilter[] = L"Archive files (*.dat;*.dat2)\0*.dat;*.dat2\0All files (*.*)\0*.*\0";
+constexpr size_t kMaxHistory = 50;
+}  // namespace
+
+void ArchiveReaderPanel::Run(AppContext& ctx, Op op) {
+  if (task_.Busy())
+    return;
+  tester::ReaderConfig cfg;
+  cfg.base_directory = ctx.settings.archive.base_directory;
+  cfg.drives = ctx.settings.archive.drives;
+  cfg.channel_id = ctx.settings.archive.channel_id;
+  cfg.profile = ctx.settings.archive.profile;
+  const std::string key = cfg.base_directory + "|" + tester::JoinList(cfg.drives) + "|" + cfg.channel_id + "|" + std::to_string(cfg.profile);
+  if (!session_ || key != session_key_) {
+    session_ = std::make_shared<tester::ArchiveReaderSession>(cfg);  // config changed -> fresh ReaderWorker
+    session_key_ = key;
+  }
+  ctx.SaveSettings();
+  auto session = session_;
+  task_.Start([session, op = std::move(op)]() { return op(*session); });
+}
+
+void ArchiveReaderPanel::Draw(AppContext& ctx) {
+  if (!initialized_) {
+    drives_text_ = tester::JoinList(ctx.settings.archive.drives);
+    initialized_ = true;
+  }
+  if (auto r = task_.TakeIfReady()) {
+    Entry e;
+    tester::AnalysisOptions opt;
+    opt.gap_threshold_ms = ctx.settings.archive.gap_threshold_ms;
+    e.report = tester::Analyze(r->records, opt);
+    e.result = std::move(*r);
+    history_.push_front(std::move(e));
+    if (history_.size() > kMaxHistory)
+      history_.pop_back();
+    selected_entry_ = 0;
+    table_.Reset();
+  }
+
+  if (!ImGui::Begin(Name(), &visible)) {
+    ImGui::End();
+    return;
+  }
+  const bool busy = task_.Busy();
+  DrawConfig(ctx, busy);
+  DrawOperations(ctx, busy);
+  ImGui::Separator();
+
+  // History (left) | selected result (right)
+  if (ImGui::BeginTable("reader_split", 2, ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersInnerV, ImVec2(0, 0))) {
+    ImGui::TableSetupColumn("History", ImGuiTableColumnFlags_WidthStretch, 0.32f);
+    ImGui::TableSetupColumn("Result", ImGuiTableColumnFlags_WidthStretch, 0.68f);
+    ImGui::TableNextRow();
+    ImGui::TableSetColumnIndex(0);
+    ImGui::BeginChild("history_child");
+    DrawHistory();
+    ImGui::EndChild();
+    ImGui::TableSetColumnIndex(1);
+    ImGui::BeginChild("result_child");
+    DrawResult(ctx);
+    ImGui::EndChild();
+    ImGui::EndTable();
+  }
+  ImGui::End();
+}
+
+void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
+  auto& a = ctx.settings.archive;
+  if (!ImGui::CollapsingHeader("Reader configuration", ImGuiTreeNodeFlags_DefaultOpen))
+    return;
+  ui::DisabledScope d(busy);
+  ImGui::SetNextItemWidth(-160);
+  ImGui::InputTextWithHint("Base directory", "/Hanwha Vision/BLAZE server/Archive/<server>/<...>", &a.base_directory);
+  ui::HelpMarker("ReaderWorker::SetData() path. Archive files are searched under <drive><base directory>.");
+  ImGui::SetNextItemWidth(200);
+  if (ImGui::InputTextWithHint("Drives", "E:,F:", &drives_text_))
+    a.drives = tester::SplitList(drives_text_);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(320);
+  ImGui::InputTextWithHint("Channel / session id", "uuid", &a.channel_id);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(110);
+  const char* profiles[] = {"Auto", "Primary", "Secondary", "Tertiary"};
+  int prof = std::clamp(a.profile, 0, 3);
+  if (ImGui::Combo("Profile##reader", &prof, profiles, 4))
+    a.profile = prof;
+  ImGui::SameLine();
+  ImGui::Checkbox("HW decode##reader", &a.hw_decode);
+}
+
+void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {
+  if (!ImGui::CollapsingHeader("Operations", ImGuiTreeNodeFlags_DefaultOpen))
+    return;
+  auto& a = ctx.settings.archive;
+  ui::DisabledScope d(busy);
+
+  auto time = ui::TimeInput("Time", a.seek_time);
+  ImGui::SameLine();
+  if (ImGui::SmallButton("Now"))
+    a.seek_time = std::to_string(tester::NowEpochMs());
+
+  {
+    ui::DisabledScope no_time(!time);
+    const uint64_t t = time.value_or(0);
+    if (ImGui::Button("Seek Next"))
+      Run(ctx, [t](auto& s) { return s.Seek(t, true); });
+    ImGui::SameLine();
+    if (ImGui::Button("Seek Prev"))
+      Run(ctx, [t](auto& s) { return s.Seek(t, false); });
+    ImGui::SameLine();
+    ImGui::TextDisabled("|");
+    ImGui::SameLine();
+    ImGui::SetNextItemWidth(90);
+    ImGui::InputInt("frames", &read_frames_, 0);
+    read_frames_ = std::max(1, read_frames_);
+    ImGui::SameLine();
+    const size_t n = static_cast<size_t>(read_frames_);
+    if (ImGui::Button("Seek+Read Next"))
+      Run(ctx, [t, n](auto& s) { return s.SeekAndRead(t, true, n); });
+    ImGui::SameLine();
+    if (ImGui::Button("Seek+Read Prev"))
+      Run(ctx, [t, n](auto& s) { return s.SeekAndRead(t, false, n); });
+    ui::HelpMarker("Seek, then call GetNextData until N video frames are read. The result is checked (timestamps, gaps, GOPs).");
+
+    if (ImGui::Button("Nearest files Prev"))
+      Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, false, inc); });
+    ImGui::SameLine();
+    if (ImGui::Button("Nearest files Next"))
+      Run(ctx, [t, inc = include_current_](auto& s) { return s.NearestFiles(t, true, inc); });
+    ImGui::SameLine();
+    ImGui::Checkbox("include current file", &include_current_);
+  }
+
+  // Calls that work on the current reader position
+  ImGui::SetNextItemWidth(90);
+  const char* types[] = {"All", "Video", "Audio", "Meta"};
+  ImGui::Combo("##nexttype", &next_type_, types, 4);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(80);
+  ImGui::InputInt("calls", &next_calls_, 0);
+  next_calls_ = std::clamp(next_calls_, 1, 100000);
+  ImGui::SameLine();
+  if (ImGui::Button("GetNextData"))
+    Run(ctx, [type = static_cast<tester::ReadDataType>(next_type_), c = next_calls_](auto& s) { return s.GetNext(type, c); });
+  ImGui::SameLine();
+  ImGui::TextDisabled("|");
+  ImGui::SameLine();
+  if (ImGui::Button("GetGop Full"))
+    Run(ctx, [](auto& s) { return s.GetGop(false); });
+  ImGui::SameLine();
+  if (ImGui::Button("GetGop Target"))
+    Run(ctx, [](auto& s) { return s.GetGop(true); });
+  ImGui::SameLine();
+  if (ImGui::Button("GetChunk Full"))
+    Run(ctx, [](auto& s) { return s.GetChunk(false); });
+  ImGui::SameLine();
+  if (ImGui::Button("GetChunk Target"))
+    Run(ctx, [](auto& s) { return s.GetChunk(true); });
+
+  // Time-range search
+  auto b = ui::TimeInput("Begin", begin_time_, 200.0f);
+  auto e = ui::TimeInput("End", end_time_, 200.0f);
+  {
+    ui::DisabledScope no_range(!b || !e);
+    if (ImGui::Button("GetSearchFile + GetTimeInfo"))
+      Run(ctx, [bb = b.value_or(0), ee = e.value_or(0)](auto& s) { return s.TimeInfo(bb, ee); });
+  }
+
+  // Direct file
+  if (ImGui::Button("Browse...")) {
+    std::string p = ui::OpenFileDialog(kArchiveFilter, a.last_open_dir);
+    if (!p.empty())
+      open_path_ = p;
+  }
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(-200);
+  ImGui::InputTextWithHint("##openpath", "open a specific .dat file into the reader (then GetNextData / GetGop)", &open_path_);
+  ImGui::SameLine();
+  {
+    ui::DisabledScope no_path(open_path_.empty());
+    if (ImGui::Button("OpenFile at Time")) {
+      uint64_t t = time.value_or(0);
+      Run(ctx, [p = open_path_, t](auto& s) { return s.OpenFile(p, t); });
+    }
+  }
+  if (busy)
+    ImGui::TextColored(ui::ColorWarn(), "running...");
+}
+
+void ArchiveReaderPanel::DrawHistory() {
+  if (ImGui::SmallButton("Clear history")) {
+    history_.clear();
+    selected_entry_ = -1;
+    table_.Reset();
+  }
+  for (int i = 0; i < static_cast<int>(history_.size()); ++i) {
+    const auto& r = history_[static_cast<size_t>(i)].result;
+    ImGui::PushID(i);
+    ImGui::PushStyleColor(ImGuiCol_Text, r.ok ? ui::ColorOk() : ui::ColorError());
+    char label[512];
+    snprintf(label, sizeof(label), "%s  %s (%.1f ms)", r.ok ? "OK" : "FAIL", r.operation.c_str(), r.elapsed_ms);
+    if (ImGui::Selectable(label, selected_entry_ == i)) {
+      selected_entry_ = i;
+      table_.Reset();
+    }
+    ImGui::PopStyleColor();
+    ImGui::PopID();
+  }
+}
+
+void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
+  if (selected_entry_ < 0 || selected_entry_ >= static_cast<int>(history_.size())) {
+    ImGui::TextDisabled("Run an operation to see its result.");
+    return;
+  }
+  const Entry& e = history_[static_cast<size_t>(selected_entry_)];
+  const auto& r = e.result;
+  ui::StatusText(r.ok, r.operation + " -> " + r.message);
+  ImGui::TextDisabled("elapsed %.1f ms | position %llu (%s) | file %s", r.elapsed_ms, static_cast<unsigned long long>(r.position_ms),
+                      r.position_ms ? tester::FormatLocal(r.position_ms).c_str() : "-", r.current_file.empty() ? "-" : r.current_file.c_str());
+  if (r.chunk_begin_ms || r.chunk_end_ms)
+    ImGui::TextDisabled("chunk %llu ~ %llu (%s ~ %s)", static_cast<unsigned long long>(r.chunk_begin_ms),
+                        static_cast<unsigned long long>(r.chunk_end_ms), tester::FormatLocal(r.chunk_begin_ms).c_str(),
+                        tester::FormatLocal(r.chunk_end_ms).c_str());
+
+  if (ImGui::BeginTabBar("result_tabs")) {
+    char label[64];
+    snprintf(label, sizeof(label), "Records (%zu)###rec", r.records.size());
+    if (ImGui::BeginTabItem(label)) {
+      if (table_.Draw("reader_records", r.records)) {
+        if (auto sel = table_.Selected())
+          ctx.preview.Show(Name(), r.records, *sel, ctx.settings.archive.hw_decode);
+      }
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Checks")) {
+      if (auto idx = DrawAnalysis(e.report)) {
+        table_.Select(*idx);
+        ctx.preview.Show(Name(), r.records, *idx, ctx.settings.archive.hw_decode);
+      }
+      ImGui::EndTabItem();
+    }
+    snprintf(label, sizeof(label), "Files (%zu)###files", r.files.size());
+    if (ImGui::BeginTabItem(label)) {
+      if (ImGui::BeginTable("files", 5, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersOuter)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Drive");
+        ImGui::TableSetupColumn("Profile");
+        ImGui::TableSetupColumn("Name");
+        ImGui::TableSetupColumn("Time");
+        ImGui::TableSetupColumn("Path");
+        ImGui::TableHeadersRow();
+        for (const auto& f : r.files) {
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::TextUnformatted(f.drive.c_str());
+          ImGui::TableSetColumnIndex(1);
+          ImGui::TextUnformatted(f.profile.c_str());
+          ImGui::TableSetColumnIndex(2);
+          ImGui::TextUnformatted(f.name.c_str());
+          ImGui::TableSetColumnIndex(3);
+          if (f.timestamp_ms)
+            ImGui::Text("%llu (%s)", static_cast<unsigned long long>(f.timestamp_ms), tester::FormatLocal(f.timestamp_ms).c_str());
+          ImGui::TableSetColumnIndex(4);
+          ImGui::TextUnformatted(f.path.c_str());
+        }
+        ImGui::EndTable();
+      }
+      ImGui::EndTabItem();
+    }
+    snprintf(label, sizeof(label), "Time ranges (%zu)###ranges", r.ranges.size());
+    if (ImGui::BeginTabItem(label)) {
+      if (ImGui::BeginTable("ranges", 5, ImGuiTableFlags_ScrollY | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable | ImGuiTableFlags_BordersOuter)) {
+        ImGui::TableSetupScrollFreeze(0, 1);
+        ImGui::TableSetupColumn("Drive");
+        ImGui::TableSetupColumn("Profile");
+        ImGui::TableSetupColumn("Begin");
+        ImGui::TableSetupColumn("End");
+        ImGui::TableSetupColumn("Duration s");
+        ImGui::TableHeadersRow();
+        for (const auto& t : r.ranges) {
+          ImGui::TableNextRow();
+          ImGui::TableSetColumnIndex(0);
+          ImGui::TextUnformatted(t.drive.c_str());
+          ImGui::TableSetColumnIndex(1);
+          ImGui::TextUnformatted(t.profile.c_str());
+          ImGui::TableSetColumnIndex(2);
+          ImGui::Text("%llu (%s)", static_cast<unsigned long long>(t.begin_ms), tester::FormatLocal(t.begin_ms).c_str());
+          ImGui::TableSetColumnIndex(3);
+          ImGui::Text("%llu (%s)", static_cast<unsigned long long>(t.end_ms), tester::FormatLocal(t.end_ms).c_str());
+          ImGui::TableSetColumnIndex(4);
+          ImGui::Text("%.3f", t.end_ms >= t.begin_ms ? (t.end_ms - t.begin_ms) / 1000.0 : -1.0);
+        }
+        ImGui::EndTable();
+      }
+      ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+  }
+}

@@ -1,0 +1,117 @@
+#include "app.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"  // DockBuilder API for the default layout
+#include "panels/archive_file_panel.h"
+#include "panels/archive_reader_panel.h"
+#include "panels/log_panel.h"
+#include "panels/rtsp_panel.h"
+
+App::App(ID3D11Device* device) {
+  ctx_.device = device;
+  ctx_.settings_path = tester::Settings::DefaultPath();
+  ctx_.settings.Load(ctx_.settings_path);
+  ctx_.log = tester::InstallLogBuffer();
+
+  // ---- Register test panels here ----
+  auto file_panel = std::make_unique<ArchiveFilePanel>();
+  file_panel_ = file_panel.get();
+  panels_.push_back(std::move(file_panel));
+  panels_.push_back(std::make_unique<ArchiveReaderPanel>());
+  panels_.push_back(std::make_unique<RtspPanel>());
+  panels_.push_back(std::make_unique<LogPanel>());
+}
+
+App::~App() {
+  ctx_.SaveSettings();
+  panels_.clear();  // stops running RTSP sessions / waits for worker jobs
+}
+
+void App::BuildDefaultLayout(unsigned int dockspace_id) {
+  ImGui::DockBuilderRemoveNode(dockspace_id);
+  ImGui::DockBuilderAddNode(dockspace_id, ImGuiDockNodeFlags_DockSpace);
+  ImGui::DockBuilderSetNodeSize(dockspace_id, ImGui::GetMainViewport()->WorkSize);
+  ImGuiID main = dockspace_id;
+  ImGuiID bottom = ImGui::DockBuilderSplitNode(main, ImGuiDir_Down, 0.22f, nullptr, &main);
+  ImGuiID right = ImGui::DockBuilderSplitNode(main, ImGuiDir_Right, 0.36f, nullptr, &main);
+  ImGuiID right_bottom = ImGui::DockBuilderSplitNode(right, ImGuiDir_Down, 0.45f, nullptr, &right);
+  ImGui::DockBuilderDockWindow("Archive File", main);
+  ImGui::DockBuilderDockWindow("Archive Reader", main);
+  ImGui::DockBuilderDockWindow("RTSP Load Test", main);
+  ImGui::DockBuilderDockWindow("Frame Preview", right);
+  ImGui::DockBuilderDockWindow("File Analysis", right_bottom);
+  ImGui::DockBuilderDockWindow("Log", bottom);
+  ImGui::DockBuilderFinish(dockspace_id);
+}
+
+void App::DrawMenu(bool& quit) {
+  if (!ImGui::BeginMainMenuBar())
+    return;
+  if (ImGui::BeginMenu("File")) {
+    if (ImGui::MenuItem("Open archive file...", "Ctrl+O")) {
+      file_panel_->visible = true;
+      file_panel_->RequestOpenDialog();
+    }
+    if (ImGui::MenuItem("Save settings"))
+      ctx_.SaveSettings();
+    ImGui::Separator();
+    if (ImGui::MenuItem("Exit"))
+      quit = true;
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("View")) {
+    for (auto& p : panels_)
+      ImGui::MenuItem(p->Name(), nullptr, &p->visible);
+    ImGui::MenuItem("Frame Preview", nullptr, &show_preview_);
+    ImGui::Separator();
+    if (ImGui::MenuItem("Reset layout"))
+      reset_layout_ = true;
+    ImGui::EndMenu();
+  }
+  if (ImGui::BeginMenu("Help")) {
+    if (ImGui::MenuItem("About"))
+      show_about_ = true;
+    ImGui::EndMenu();
+  }
+  ImGui::SameLine(ImGui::GetWindowWidth() - 220);
+  ImGui::TextDisabled("%.0f fps | settings.ini", ImGui::GetIO().Framerate);
+  if (ImGui::IsItemHovered())
+    ImGui::SetTooltip("%s", ctx_.settings_path.u8string().c_str());
+  ImGui::EndMainMenuBar();
+}
+
+void App::Frame(bool& quit) {
+  if (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_O)) {
+    file_panel_->visible = true;
+    file_panel_->RequestOpenDialog();
+  }
+  DrawMenu(quit);
+
+  const ImGuiID dockspace_id = ImGui::GetID("MainDockSpace");
+  if (reset_layout_ || ImGui::DockBuilderGetNode(dockspace_id) == nullptr) {
+    BuildDefaultLayout(dockspace_id);
+    reset_layout_ = false;
+  }
+  ImGui::DockSpaceOverViewport(dockspace_id, ImGui::GetMainViewport());
+
+  for (auto& p : panels_) {
+    if (p->visible)
+      p->Draw(ctx_);
+  }
+  if (show_preview_)
+    ctx_.preview.DrawWindow(ctx_.device, &show_preview_);
+
+  if (show_about_) {
+    ImGui::OpenPopup("About");
+    show_about_ = false;
+  }
+  if (ImGui::BeginPopupModal("About", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    ImGui::Text("BLAZE Archive Tester");
+    ImGui::Separator();
+    ImGui::Text("Test harness for archive_manager (read path) and RTSP streaming.");
+    ImGui::Text("UI: Dear ImGui %s", IMGUI_VERSION);
+    if (ImGui::Button("Close", ImVec2(120, 0)))
+      ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+  }
+}
