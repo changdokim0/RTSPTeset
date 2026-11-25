@@ -32,6 +32,9 @@ class HexView {
   size_t cursor_ = 0;
   size_t anchor_ = 0;
   bool dragging_ = false;
+  bool dragging_rows_ = false;  // drag started on the Offset column: select whole rows
+  size_t drag_row_origin_ = 0;
+  void SelectRows(size_t from_row, size_t to_row);
 
   std::string search_;
   int search_mode_ = 0;  // 0 = hex bytes, 1 = text

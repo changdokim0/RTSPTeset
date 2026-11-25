@@ -37,6 +37,22 @@ void HexView::SetCursor(size_t offset, bool extend) {
   scroll_center_ = false;
 }
 
+// Selects rows [from_row .. to_row] (either order); the cursor ends on the `to_row` side.
+void HexView::SelectRows(size_t from_row, size_t to_row) {
+  if (size_ == 0)
+    return;
+  auto row_start = [](size_t r) { return r * kBytesPerRow; };
+  auto row_end = [this](size_t r) { return std::min(r * kBytesPerRow + kBytesPerRow - 1, size_ - 1); };
+  if (to_row >= from_row) {
+    anchor_ = row_start(from_row);
+    cursor_ = row_end(to_row);
+  } else {
+    anchor_ = row_end(from_row);
+    cursor_ = row_start(to_row);
+  }
+  match_index_ = -1;
+}
+
 void HexView::MoveCursor(long long delta, bool extend) {
   long long next = static_cast<long long>(cursor_) + delta;
   next = std::clamp(next, 0LL, static_cast<long long>(size_) - 1);
@@ -315,6 +331,7 @@ void HexView::Draw(const char* id) {
 
     const size_t lo = SelMin(), hi = SelMax();
     long long hovered = -1;
+    long long hovered_row = -1;  // mouse over the Offset column
     const ImVec2 mouse = io.MousePos;
     ImDrawList* dl = ImGui::GetWindowDrawList();
 
@@ -325,8 +342,25 @@ void HexView::Draw(const char* id) {
         const size_t base = static_cast<size_t>(row) * kBytesPerRow;
         ImGui::TableNextRow();
 
+        // Offset column: click / drag selects whole rows
         ImGui::TableSetColumnIndex(0);
-        ImGui::TextColored(ui::ColorDim(), "%08zX", base);
+        {
+          const ImVec2 p = ImGui::GetCursorScreenPos();
+          const ImVec2 r0(p.x, p.y), r1(p.x + offset_w, p.y + line_h);
+          const size_t row_last = std::min(base + kBytesPerRow - 1, size_ - 1);
+          const bool row_selected = base <= hi && row_last >= lo;
+          if (row_selected)
+            dl->AddRectFilled(r0, r1, col_sel);
+          if (mouse.x >= r0.x && mouse.x < r1.x && mouse.y >= r0.y && mouse.y < r1.y) {
+            hovered_row = row;
+            dl->AddRectFilled(r0, r1, col_hover);
+          }
+          const bool cursor_row = cursor_ >= base && cursor_ <= row_last;
+          char s[20];
+          snprintf(s, sizeof(s), "%08zX", base);
+          dl->AddText(p, cursor_row || row_selected ? col_text : col_dim, s);
+          ImGui::Dummy(ImVec2(offset_w, line_h));
+        }
 
         // Hex column
         ImGui::TableSetColumnIndex(1);
@@ -398,12 +432,32 @@ void HexView::Draw(const char* id) {
         ImGui::OpenPopup("hexctx");
       }
     }
-    if (dragging_) {
+    if (ImGui::IsWindowHovered() && hovered_row >= 0) {
+      const size_t r = static_cast<size_t>(hovered_row);
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+        // Shift+click extends from the existing anchor row
+        drag_row_origin_ = io.KeyShift ? anchor_ / kBytesPerRow : r;
+        SelectRows(drag_row_origin_, r);
+        dragging_rows_ = true;
+      }
+      if (ImGui::IsMouseClicked(ImGuiMouseButton_Right)) {
+        if (r * kBytesPerRow > SelMax() || std::min(r * kBytesPerRow + kBytesPerRow - 1, size_ - 1) < SelMin())
+          SelectRows(r, r);
+        ImGui::OpenPopup("hexctx");
+      }
+    }
+    if (dragging_ || dragging_rows_) {
       if (!ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
-        dragging_ = false;
+        dragging_ = dragging_rows_ = false;
       } else {
-        if (hovered >= 0)
+        if (dragging_rows_) {
+          // follow the mouse row, whichever column it is over
+          long long r = hovered_row >= 0 ? hovered_row : (hovered >= 0 ? hovered / kBytesPerRow : -1);
+          if (r >= 0)
+            SelectRows(drag_row_origin_, static_cast<size_t>(r));
+        } else if (hovered >= 0) {
           cursor_ = static_cast<size_t>(hovered);
+        }
         // auto-scroll while dragging past the edges
         const float top = ImGui::GetWindowPos().y + row_h_, bottom = ImGui::GetWindowPos().y + ImGui::GetWindowHeight();
         if (mouse.y < top)
