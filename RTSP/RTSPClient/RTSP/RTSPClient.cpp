@@ -1804,12 +1804,12 @@ bool RTSPClient::pauseMediaSession(MediaSession& session)
 int RTSPClient::openURL(const char *url, int streamType, int timeout, bool rtpOnly, bool isPlayback)
 {
 	bool isOpened = false;
-	//char *username = NULL;
-	//char *password = NULL;
-	char username[200] = {0, };
-	char password[200] = {0, };
-	strcpy(username, "admin");
-	strcpy(password, "5hanwha!");
+	// Credentials come from the URL ("rtsp://user:pass@host/...") and are heap-allocated
+	// by parseRTSPURLUsernamePassword(); they are released with delete[] at the end.
+	// (Previously these were stack arrays holding hard-coded credentials, which were then
+	// passed to delete[] -> heap corruption on every openURL call.)
+	char *username = NULL;
+	char *password = NULL;
 	const char *parsedURL = NULL;
 
 	m_nTimeoutSecond = timeout;
@@ -1830,7 +1830,7 @@ int RTSPClient::openURL(const char *url, int streamType, int timeout, bool rtpOn
 
 		parsedURL = new char[strlen(ip_address)+strlen(urlSuffix)+20];
 		sprintf((char *)parsedURL, "rtsp://%s:%hu%s", ip_address, port, urlSuffix);
-		//parseRTSPURLUsernamePassword(url, username, password);
+		parseRTSPURLUsernamePassword(url, username, password);
 		if (connectToServer(ip_address, port, timeout) < 0)
 			break;
 
