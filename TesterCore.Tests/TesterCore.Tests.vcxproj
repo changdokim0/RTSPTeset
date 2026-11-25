@@ -54,6 +54,7 @@
     <ClCompile Include="test_archive_data.cpp" />
     <ClCompile Include="test_rtsp_url.cpp" />
     <ClCompile Include="test_settings.cpp" />
+    <ClCompile Include="test_text_format.cpp" />
     <ClCompile Include="test_time_util.cpp" />
     <ClCompile Include="test_yuv_convert.cpp" />
   </ItemGroup>

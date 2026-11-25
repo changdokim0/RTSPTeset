@@ -21,6 +21,7 @@
 #include "tester/frame_decoder.h"
 #include "tester/gpu_yuv_converter.h"
 #include "tester/settings.h"
+#include "tester/text_format.h"
 #include "tester/time_util.h"
 
 using namespace tester;
@@ -240,4 +241,31 @@ TEST(ArchiveFileData, HardwarePipelineMatchesSoftware) {
 
   context->Release();
   device->Release();
+}
+
+// Real metadata payloads must be recognized and pretty-printed stably.
+TEST(ArchiveFileData, MetaPayloadsPrettyPrint) {
+  REQUIRE_FILE_ENV(path);
+  ArchiveFile file;
+  ASSERT_TRUE(file.Load(path, Profile(), 0).ok);
+  size_t meta = 0, structured = 0;
+  std::string sample;
+  for (const auto& r : file.Records()) {
+    if (r.kind != RecordKind::Meta)
+      continue;
+    ++meta;
+    const std::string raw = PayloadText(r);
+    TextKind kind;
+    const std::string pretty = PrettyFormat(raw, &kind);
+    if (kind == TextKind::Plain)
+      continue;
+    ++structured;
+    ASSERT_EQ(PrettyFormat(pretty), pretty) << "not idempotent at record " << r.index;
+    if (sample.empty())
+      sample = pretty.substr(0, 600);
+  }
+  if (meta == 0)
+    GTEST_SKIP() << "file has no metadata records";
+  EXPECT_GT(structured, 0u) << meta << " meta records, none recognized as XML/JSON";
+  std::cout << "  meta records: " << meta << ", XML/JSON: " << structured << "\n--- sample ---\n" << sample << "\n--------------\n";
 }

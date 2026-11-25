@@ -24,6 +24,7 @@ void FramePreview::Show(const std::string& source, const std::vector<FrameRecord
   source_ = source;
   record_ = records[index];
   payload_text_ = record_->kind == tester::RecordKind::Meta ? tester::PayloadText(*record_) : std::string();
+  payload_pretty_ = tester::PrettyFormat(payload_text_, &payload_kind_);
   hex_ = tester::HexDump(tester::PayloadData(*record_), tester::PayloadSize(*record_));
 
   if (!record_->IsVideo())
@@ -236,9 +237,22 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Payload text")) {
+      const bool can_format = payload_kind_ != tester::TextKind::Plain;
+      {
+        ui::DisabledScope d(!can_format);
+        // Toggle: 정렬 = tab-indented, one element per line / 원본 = raw payload
+        if (ImGui::Button(payload_formatted_ ? "원본###fmt" : "정렬###fmt"))
+          payload_formatted_ = !payload_formatted_;
+      }
+      ImGui::SetItemTooltip(can_format ? "XML/JSON 줄바꿈 + 탭 들여쓰기 / 원본 보기 전환" : "XML/JSON이 아닌 텍스트는 정렬하지 않습니다");
+      const bool show_pretty = payload_formatted_ && can_format;
+      std::string& shown = show_pretty ? payload_pretty_ : payload_text_;
+      ImGui::SameLine();
       if (ImGui::Button("Copy"))
-        ImGui::SetClipboardText(payload_text_.c_str());
-      ImGui::InputTextMultiline("##payload", payload_text_.data(), payload_text_.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
+        ImGui::SetClipboardText(shown.c_str());
+      ImGui::SameLine();
+      ImGui::TextDisabled("%s | %zu bytes%s", tester::TextKindName(payload_kind_), payload_text_.size(), show_pretty ? " | 정렬됨" : "");
+      ImGui::InputTextMultiline("##payload", shown.data(), shown.size() + 1, ImVec2(-1, -1), ImGuiInputTextFlags_ReadOnly);
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Hex")) {

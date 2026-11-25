@@ -17,6 +17,7 @@
 #include "tester/frame_decoder.h"
 #include "tester/frame_record.h"
 #include "tester/gpu_yuv_converter.h"
+#include "tester/text_format.h"
 
 class FramePreview {
  public:
@@ -65,6 +66,9 @@ class FramePreview {
   std::string source_;
   std::optional<tester::FrameRecord> record_;  // selected record (any kind)
   std::string payload_text_;
+  std::string payload_pretty_;  // tab-indented XML/JSON
+  tester::TextKind payload_kind_ = tester::TextKind::Plain;
+  bool payload_formatted_ = false;  // "정렬" toggle, kept across selections
   std::string hex_;
   std::string status_;
   enum class StatusKind { Info, Ok, Warn, Error } status_kind_ = StatusKind::Info;

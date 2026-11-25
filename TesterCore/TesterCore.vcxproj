@@ -54,6 +54,7 @@
     <ClInclude Include="include\tester\rtsp_load_test.h" />
     <ClInclude Include="include\tester\rtsp_session_builder.h" />
     <ClInclude Include="include\tester\settings.h" />
+    <ClInclude Include="include\tester\text_format.h" />
     <ClInclude Include="include\tester\time_util.h" />
     <ClInclude Include="include\tester\yuv_convert.h" />
     <ClCompile Include="src\archive_analysis.cpp" />
@@ -66,6 +67,7 @@
     <ClCompile Include="src\rtsp_load_test.cpp" />
     <ClCompile Include="src\rtsp_session_builder.cpp" />
     <ClCompile Include="src\settings.cpp" />
+    <ClCompile Include="src\text_format.cpp" />
     <ClCompile Include="src\time_util.cpp" />
     <ClCompile Include="src\yuv_convert.cpp" />
   </ItemGroup>
