@@ -1,6 +1,7 @@
 #include "panels/archive_reader_panel.h"
 
 #include <algorithm>
+#include <optional>
 
 #include "imgui.h"
 #include "tester/time_util.h"
@@ -64,11 +65,30 @@ void ArchiveReaderPanel::Draw(AppContext& ctx) {
     opt.gap_threshold_ms = ctx.settings.archive.gap_threshold_ms;
     e.report = tester::Analyze(r->records, opt);
     e.result = std::move(*r);
+    e.prefix = e.result.decode_prefix.size();
+    e.decode_records = e.result.decode_prefix;
+    e.decode_records.insert(e.decode_records.end(), e.result.records.begin(), e.result.records.end());
     history_.push_front(std::move(e));
     if (history_.size() > kMaxHistory)
       history_.pop_back();
     selected_entry_ = 0;
     table_.Reset();
+
+    // Navigation calls update the preview right away: Seek+Read shows the first video frame
+    // (the new position), GetNextData / GetPrevData / GetStreamGop / GetStreamChunk the last one.
+    const Entry& top = history_.front();
+    const auto& recs = top.result.records;
+    const bool show_first = top.result.operation.rfind("Seek+Read", 0) == 0;
+    std::optional<size_t> row;
+    for (size_t i = 0; i < recs.size(); ++i) {
+      const size_t k = show_first ? i : recs.size() - 1 - i;
+      if (recs[k].IsVideo()) {
+        row = k;
+        break;
+      }
+    }
+    if (row)
+      ShowRow(ctx, top, *row);
   }
 
   if (!ImGui::Begin(Name(), &visible)) {
@@ -304,17 +324,17 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
     char label[64];
     snprintf(label, sizeof(label), "Records (%zu)###rec", r.records.size());
     if (ImGui::BeginTabItem(label)) {
+      if (e.prefix > 0)
+        ImGui::TextDisabled("(starts with a P-frame: %zu earlier frame(s) from its I-frame were fetched separately for the preview)", e.prefix);
       if (table_.Draw("reader_records", r.records)) {
         if (auto sel = table_.Selected())
-          ctx.preview.Show(Name(), r.records, *sel);
+          ctx.preview.Show(Name(), e.decode_records, e.prefix + *sel);
       }
       ImGui::EndTabItem();
     }
     if (ImGui::BeginTabItem("Checks")) {
-      if (auto idx = DrawAnalysis(e.report)) {
-        table_.Select(*idx);
-        ctx.preview.Show(Name(), r.records, *idx);
-      }
+      if (auto idx = DrawAnalysis(e.report))
+        ShowRow(ctx, e, *idx);
       ImGui::EndTabItem();
     }
     snprintf(label, sizeof(label), "Files (%zu)###files", r.files.size());
@@ -374,4 +394,11 @@ void ArchiveReaderPanel::DrawResult(AppContext& ctx) {
     }
     ImGui::EndTabBar();
   }
+}
+
+void ArchiveReaderPanel::ShowRow(AppContext& ctx, const Entry& e, size_t row) {
+  if (row >= e.result.records.size())
+    return;
+  table_.Select(row);
+  ctx.preview.Show(Name(), e.decode_records, e.prefix + row);
 }

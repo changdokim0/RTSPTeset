@@ -21,7 +21,13 @@ class ArchiveReaderPanel : public Panel {
   struct Entry {
     tester::ReadResult result;
     tester::AnalysisReport report;
+    // result.decode_prefix + result.records: what the preview decodes from, so a P-frame whose
+    // I-frame was not part of the result can still be shown. Table row i is decode_records[prefix + i].
+    std::vector<tester::FrameRecord> decode_records;
+    size_t prefix = 0;
   };
+  // Shows table row `row` of `e` in the Frame Preview (and selects it in the table).
+  void ShowRow(AppContext& ctx, const Entry& e, size_t row);
   using Op = std::function<tester::ReadResult(tester::ArchiveReaderSession&)>;
 
   void Run(AppContext& ctx, Op op);

@@ -59,6 +59,10 @@ struct ReadResult {
   std::string current_file;
   uint64_t size_bytes = 0;    // GetArchiveSize
   uint64_t recording_ms = 0;  // GetArchiveSize
+  // Video frames needed to decode `records` but not part of them: when the first video record is a
+  // P-frame, the GOP from its I-frame up to (not including) that record. Fetched with a separate
+  // ReaderObject, so the reader under test is not moved. Used only for decoding / preview.
+  std::vector<FrameRecord> decode_prefix;
   // Guidance for the user (e.g. why a Seek found nothing / what to call next).
   std::string hint;
   // Filled when a Seek finds no data: start times (epoch ms) of the nearest recording files
@@ -108,6 +112,7 @@ class ArchiveReaderSession {
 
   void FillPosition(ReadResult& r) const;
   void SuggestNearest(uint64_t time_ms, ReadResult& r) const;
+  void AttachDecodePrefix(ReadResult& r) const;
 
   // Unguarded implementations; the public methods wrap them and turn exceptions into results.
   ReadResult SeekImpl(uint64_t time_ms, bool next);

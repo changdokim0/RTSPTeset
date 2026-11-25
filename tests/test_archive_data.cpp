@@ -379,3 +379,54 @@ TEST(ArchiveReaderData, FailedSeekSuggestsNearestRecording) {
   ASSERT_TRUE(rf.ok) << rf.message;
   EXPECT_FALSE(rf.records.empty());
 }
+
+// After a Seek into the middle of a GOP, GetNextData starts with P-frames. The session attaches the
+// frames from the I-frame (decode_prefix) so those P-frames can still be decoded.
+TEST(ArchiveReaderData, PFramesAfterSeekAreDecodableWithPrefix) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  ASSERT_TRUE(s.Seek(env.time_ms, true).ok);
+  auto r = s.GetNext(ReadDataType::Video, 5);
+  ASSERT_TRUE(r.ok) << r.message;
+  const FrameRecord* first = nullptr;
+  for (const auto& rec : r.records)
+    if (rec.IsVideo()) {
+      first = &rec;
+      break;
+    }
+  ASSERT_NE(first, nullptr);
+  if (first->IsKeyFrame()) {
+    EXPECT_TRUE(r.decode_prefix.empty());
+    GTEST_SKIP() << "seek landed on an I-frame; nothing to prefix at this time";
+  }
+  ASSERT_FALSE(r.decode_prefix.empty()) << "P-frame first but no decode prefix was attached";
+  EXPECT_TRUE(r.decode_prefix.front().IsKeyFrame());
+  for (const auto& p : r.decode_prefix)
+    EXPECT_LT(p.timestamp_ms, first->timestamp_ms);
+
+  std::vector<FrameRecord> all = r.decode_prefix;
+  all.insert(all.end(), r.records.begin(), r.records.end());
+  size_t target = all.size();
+  for (size_t i = all.size(); i-- > 0;)
+    if (all[i].IsVideo()) {
+      target = i;
+      break;
+    }
+  ASSERT_LT(target, all.size());
+  auto chain = DecodeChain(all, target);
+  ASSERT_FALSE(chain.empty()) << "no I-frame reachable from the last frame";
+  if (!FrameDecoder::IsSupported(all[target].codec))
+    GTEST_SKIP() << "codec not supported by this FFmpeg build";
+  std::vector<PacketView> packets;
+  for (size_t i : chain)
+    packets.push_back({PayloadData(all[i]), PayloadSize(all[i])});
+  FrameDecoder dec;
+  dec.SetMode(DecodeMode::Software, nullptr);
+  DecodedImage img;
+  std::string err;
+  ASSERT_TRUE(dec.DecodeChain(all[target].codec, packets, img, err)) << err;
+  EXPECT_TRUE(err.empty()) << err;
+  EXPECT_EQ(img.width, all[target].width);
+  std::cout << "  first record " << FrameTypeName(first->frame_type) << ", prefix " << r.decode_prefix.size() << " frame(s), decoded chain "
+            << chain.size() << "\n";
+}

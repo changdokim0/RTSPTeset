@@ -206,6 +206,49 @@ void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const
     r.hint = "No data at this time. Jump to the nearest recording below.";
 }
 
+// When the first video record of a result is a P-frame (e.g. after a Seek into the middle of a GOP),
+// fetch the frames from its I-frame with a *separate* ReaderObject so the result can be decoded.
+// The reader under test (reader_) is not touched. Failures are ignored: the prefix is optional.
+void ArchiveReaderSession::AttachDecodePrefix(ReadResult& r) const {
+  const FrameRecord* first = nullptr;
+  for (const auto& rec : r.records)
+    if (rec.IsVideo()) {
+      first = &rec;
+      break;
+    }
+  if (!first || first->IsKeyFrame())
+    return;
+  try {
+    ArchiveManager* am = AcquireArchiveManager(config_);
+    auto side = std::make_shared<ReaderObject>(MediaProfile(config_.profile));
+    if (!am->Seek(config_.channel_id, ToPnxTime(first->timestamp_ms), kArchiveReadPrev, side))
+      return;
+    auto gop = am->GetStreamGop(kArchiveChunkReadFull, side);
+    if (!gop)
+      return;
+    std::vector<FrameRecord> frames;
+    for (auto b = gop->PopQueue(); b != nullptr; b = gop->PopQueue()) {
+      FrameRecord rec = MakeRecord(b, frames.size(), 0);
+      if (rec.IsVideo() && rec.codec == first->codec && rec.timestamp_ms < first->timestamp_ms)
+        frames.push_back(std::move(rec));
+    }
+    // Keep only the last GOP before the first record: from its I-frame onward.
+    size_t start = frames.size();
+    for (size_t i = frames.size(); i-- > 0;)
+      if (frames[i].IsKeyFrame()) {
+        start = i;
+        break;
+      }
+    if (start == frames.size())
+      return;  // no I-frame found
+    for (size_t i = start; i < frames.size(); ++i) {
+      frames[i].index = r.decode_prefix.size();
+      r.decode_prefix.push_back(std::move(frames[i]));
+    }
+  } catch (...) {
+  }
+}
+
 ReadResult ArchiveReaderSession::GetNextImpl(ReadDataType type, int calls) {
   Stopwatch sw;
   ReadResult r;
@@ -225,6 +268,7 @@ ReadResult ArchiveReaderSession::GetNextImpl(ReadDataType type, int calls) {
   r.ok = done > 0;
   r.message = std::to_string(done) + " call(s) returned data" + (done < calls ? " (end of data)" : "");
   r.elapsed_ms = sw.ElapsedMs();
+  AttachDecodePrefix(r);
   FillPosition(r);
   return r;
 }
@@ -252,6 +296,7 @@ ReadResult ArchiveReaderSession::GetPrevImpl(ReadDataType type) {
     r.message = buf ? "returned an unknown buffer type" : "returned null (start of data)";
   }
   r.elapsed_ms = sw.ElapsedMs();
+  AttachDecodePrefix(r);
   FillPosition(r);
   return r;
 }
@@ -274,6 +319,7 @@ ReadResult ArchiveReaderSession::GetGopImpl(bool target_only) {
     r.message = "returned null";
   }
   r.elapsed_ms = sw.ElapsedMs();
+  AttachDecodePrefix(r);
   FillPosition(r);
   return r;
 }
@@ -296,6 +342,7 @@ ReadResult ArchiveReaderSession::GetChunkImpl(bool target_only) {
     r.message = "returned null";
   }
   r.elapsed_ms = sw.ElapsedMs();
+  AttachDecodePrefix(r);
   FillPosition(r);
   return r;
 }
@@ -325,6 +372,7 @@ ReadResult ArchiveReaderSession::SeekAndReadImpl(uint64_t time_ms, bool next, si
   r.message += "; " + std::to_string(calls) + " GetNextData call(s), " + std::to_string(video) + " video frame(s)" +
                (video < max_frames ? " (end of data)" : "");
   r.elapsed_ms = sw.ElapsedMs();
+  AttachDecodePrefix(r);
   FillPosition(r);
   return r;
 }
