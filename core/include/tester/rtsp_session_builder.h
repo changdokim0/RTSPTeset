@@ -1,5 +1,6 @@
 #pragma once
-// Turns RtspSettings into concrete session configs (URLs). Pure functions - unit tested.
+// Turns RtspSettings into concrete session configs (URLs, transport, playback range) and load
+// options. Pure functions - unit tested.
 
 #include <string>
 #include <utility>
@@ -16,8 +17,9 @@ std::vector<RtspSessionConfig> BuildTemplateSessions(const RtspSettings& s, cons
 std::vector<RtspSessionConfig> BuildCsvSessions(const RtspSettings& s, const std::vector<std::pair<std::string, std::string>>& hosts,
                                                 const std::string& password);
 
-// Removes "user[:pass]@" from an RTSP URL.
-std::string StripCredentials(const std::string& url);
+// Empty when the settings can be started; otherwise what is wrong (e.g. playback start time).
+std::string ValidateRtspSettings(const RtspSettings& s);
+RtspLoadOptions LoadOptionsFrom(const RtspSettings& s);
 
 // Reads the password from the environment variable named in settings (empty if unset).
 std::string ReadPasswordFromEnv(const std::string& env_name);

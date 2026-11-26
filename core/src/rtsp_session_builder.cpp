@@ -2,27 +2,40 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <map>
+
+#include "tester/time_util.h"
 
 namespace tester {
 
 namespace {
 
-std::string Finish(std::string url, const std::string& password) {
-  return password.empty() ? StripCredentials(url) : url;
+std::string Finish(std::string url, const std::string& password) { return password.empty() ? StripCredentials(url) : url; }
+
+float ParseScale(const std::string& text) {
+  try {
+    const float v = std::stof(text);
+    return v != 0.0f ? v : 1.0f;
+  } catch (...) {
+    return 1.0f;
+  }
+}
+
+// Settings shared by every session of a run.
+void ApplyCommon(const RtspSettings& s, RtspSessionConfig& c) {
+  c.display_url = MaskCredentials(c.url);
+  c.timeout_sec = s.timeout_sec;
+  c.transport = static_cast<RtspTransport>(std::clamp(s.transport, 0, 2));
+  c.playback.enabled = s.playback;
+  if (s.playback) {
+    c.playback.start_ms = ParseTime(s.playback_start).value_or(0);
+    c.playback.end_ms = ParseTime(s.playback_end).value_or(0);
+    c.playback.scale = ParseScale(s.playback_scale);
+  }
 }
 
 }  // namespace
-
-std::string StripCredentials(const std::string& url) {
-  size_t scheme = url.find("://");
-  size_t start = scheme == std::string::npos ? 0 : scheme + 3;
-  size_t at = url.find('@', start);
-  size_t slash = url.find('/', start);
-  if (at == std::string::npos || (slash != std::string::npos && slash < at))
-    return url;
-  return url.substr(0, start) + url.substr(at + 1);
-}
 
 std::string ReadPasswordFromEnv(const std::string& env_name) {
   if (env_name.empty())
@@ -32,6 +45,31 @@ std::string ReadPasswordFromEnv(const std::string& env_name) {
   if (n == 0 || n >= sizeof(buf))
     return {};
   return std::string(buf, n);
+}
+
+std::string ValidateRtspSettings(const RtspSettings& s) {
+  if (!s.playback)
+    return {};
+  auto start = ParseTime(s.playback_start);
+  if (!start)
+    return "playback start time is missing or invalid";
+  if (!s.playback_end.empty()) {
+    auto end = ParseTime(s.playback_end);
+    if (!end)
+      return "playback end time is invalid";
+    if (*end <= *start)
+      return "playback end must be after the start";
+  }
+  return {};
+}
+
+RtspLoadOptions LoadOptionsFrom(const RtspSettings& s) {
+  RtspLoadOptions o;
+  o.connects_per_sec = s.connects_per_sec;
+  o.max_concurrent_connects = s.max_concurrent_connects;
+  o.reconnect = s.reconnect;
+  o.reconnect_delay_ms = s.reconnect_delay_ms;
+  return o;
 }
 
 std::vector<RtspSessionConfig> BuildTemplateSessions(const RtspSettings& s, const std::string& password) {
@@ -54,8 +92,7 @@ std::vector<RtspSessionConfig> BuildTemplateSessions(const RtspSettings& s, cons
       c.id = id++;
       c.label = device + " / " + profile;
       c.url = Finish(ExpandTemplate(s.url_template, vars), password);
-      c.display_url = MaskCredentials(c.url);
-      c.timeout_sec = s.timeout_sec;
+      ApplyCommon(s, c);
       out.push_back(std::move(c));
     }
   }
@@ -73,8 +110,7 @@ std::vector<RtspSessionConfig> BuildCsvSessions(const RtspSettings& s, const std
     c.id = id++;
     c.label = ip + ":" + port;
     c.url = Finish(ExpandTemplate(s.csv_url_template, vars), password);
-    c.display_url = MaskCredentials(c.url);
-    c.timeout_sec = s.timeout_sec;
+    ApplyCommon(s, c);
     out.push_back(std::move(c));
   }
   return out;

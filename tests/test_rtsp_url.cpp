@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
 #include <chrono>
+#include <cstdio>
 #include <sstream>
 #include <thread>
 
+#include "test_helpers.h"
 #include "tester/rtsp_load_test.h"
 #include "tester/rtsp_session_builder.h"
 
@@ -95,4 +97,67 @@ TEST(RtspLoadTest, StartStopWithUnreachableHostDoesNotHang) {
   EXPECT_EQ(snap[0].state, SessionState::Failed) << SessionStateName(snap[0].state);
   test.Stop();
   EXPECT_FALSE(test.Running());
+}
+
+TEST(RtspLoadTest, PacedReconnectingSessionsStopPromptly) {
+  // Refused connections + reconnect: sessions keep retrying (Failed <-> Reconnecting), the
+  // ramp-up spreads the first connects, and Stop() returns within a couple of seconds.
+  RtspLoadTest test;
+  std::vector<RtspSessionConfig> v(6);
+  for (int i = 0; i < 6; ++i) {
+    v[i].id = i;
+    v[i].url = v[i].display_url = "rtsp://127.0.0.1:1/none";
+    v[i].timeout_sec = 1;
+  }
+  RtspLoadOptions o;
+  o.connects_per_sec = 10;
+  o.max_concurrent_connects = 2;
+  o.reconnect = true;
+  o.reconnect_delay_ms = 100;
+  test.Start(v, o);
+  // A refused connect takes ~1 s on Windows (SYN retries), 2 at a time: all 6 start within ~4 s.
+  auto all_started = [&] {
+    for (const auto& s : test.Snapshot())
+      if (s.state == SessionState::Waiting)
+        return false;
+    return true;
+  };
+  for (int i = 0; i < 80 && !all_started(); ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  EXPECT_TRUE(all_started());
+  ASSERT_EQ(test.Snapshot().size(), 6u);
+  const auto t0 = std::chrono::steady_clock::now();
+  test.Stop();
+  EXPECT_LT(std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count(), 3.0);
+  EXPECT_FALSE(test.Running());
+  EXPECT_EQ(test.Snapshot().size(), 6u);  // results stay after Stop
+  EXPECT_FALSE(test.History().empty());
+}
+
+// Real server: RTSP_TEST_URL=rtsp://... (credentials in the URL; the password may come from
+// RTSP_TESTER_PASSWORD via {password}). Optional RTSP_TEST_TRANSPORT=0/1/2.
+TEST(RtspLive, SessionReceivesVideo) {
+  const std::string url_tmpl = testutil::Env("RTSP_TEST_URL");
+  if (url_tmpl.empty())
+    GTEST_SKIP() << "set RTSP_TEST_URL to run this test";
+  RtspSessionConfig c;
+  c.url = ExpandTemplate(url_tmpl, {{"password", ReadPasswordFromEnv("RTSP_TESTER_PASSWORD")}});
+  c.display_url = MaskCredentials(c.url);
+  c.timeout_sec = 5;
+  const std::string tr = testutil::Env("RTSP_TEST_TRANSPORT");
+  if (!tr.empty())
+    c.transport = static_cast<RtspTransport>(std::stoi(tr));
+  RtspSession s(c);
+  ASSERT_TRUE(s.Connect()) << s.Snapshot().error;
+  std::this_thread::sleep_for(std::chrono::seconds(3));
+  const auto st = s.Snapshot();
+  s.Close();
+  std::printf("  %s %s %dx%d | %llu frames, %.1f fps, %.2f Mbps, key int %.0f ms, GOP %llu | RTP %llu pkts, lost %llu, reorder %llu | "
+              "connect %.0f ms, first frame %.0f ms, jitter %.1f ms\n",
+              RtspTransportName(c.transport), st.video_codec.c_str(), st.width, st.height, static_cast<unsigned long long>(st.video.frames),
+              st.video.fps, st.video.mbps, st.video.key_interval_ms, static_cast<unsigned long long>(st.video.gop_frames),
+              static_cast<unsigned long long>(st.rtp_packets), static_cast<unsigned long long>(st.rtp_lost),
+              static_cast<unsigned long long>(st.rtp_reordered), st.connect_ms, st.first_frame_ms, st.video.jitter_ms);
+  EXPECT_GT(st.video.frames, 0u);
+  EXPECT_GT(st.rtp_packets, 0u);
 }

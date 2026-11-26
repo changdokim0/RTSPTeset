@@ -1,13 +1,16 @@
 #include "tester/rtsp_load_test.h"
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
+#include <deque>
 #include <mutex>
 #include <sstream>
 #include <stop_token>
 #include <thread>
 
-#include "RTSPClient.h"
 #include "blaze_logger.h"
 
 namespace tester {
@@ -15,185 +18,228 @@ namespace tester {
 using Clock = std::chrono::steady_clock;
 
 namespace {
-double MsBetween(Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); }
+double SecondsSince(Clock::time_point t) { return std::chrono::duration<double>(Clock::now() - t).count(); }
+constexpr size_t kMaxHistory = 24 * 3600;  // one sample per second
 }  // namespace
 
-const char* SessionStateName(SessionState s) {
-  switch (s) {
-    case SessionState::Connecting: return "Connecting";
-    case SessionState::Playing: return "Playing";
-    case SessionState::Failed: return "Failed";
-    case SessionState::Closed: return "Closed";
-    default: return "Idle";
-  }
-}
+struct RtspLoadTest::Impl {
+  struct Slot {
+    std::unique_ptr<RtspSession> session;
+    std::atomic<bool> busy{false};  // a connect job is queued / running
+    double last_attempt_s = -1e9;   // manager thread only
+  };
 
-struct RtspLoadTest::Session {
-  explicit Session(RtspSessionConfig c) : cfg(std::move(c)) {
-    stats.id = cfg.id;
-    stats.label = cfg.label;
-    stats.display_url = cfg.display_url;
-  }
-
-  RtspSessionConfig cfg;
-  mutable std::mutex mtx;  // guards everything below
-  std::condition_variable_any cv;
-  RtspSessionStats stats;
-  bool stopping = false;
-  bool have_frame_number = false;
+  RtspLoadOptions options;
+  std::vector<std::unique_ptr<Slot>> slots;  // fixed during a run
   Clock::time_point start_time{};
-  Clock::time_point first_frame_time{};
-  Clock::time_point last_frame_time{};
-  Clock::time_point window_start{};
-  uint64_t window_frames = 0;
-  std::jthread thread;  // declared last: joined before the members above are destroyed
+  std::atomic<bool> running{false};
+  std::atomic<double> elapsed_at_stop{0};
+  std::atomic<int> in_flight{0};
+  int started = 0;  // initial connects queued (manager thread only)
 
-  static void OnFrame(void* arg, RTP_FRAME_TYPE type, int64_t timestamp, uint8_t* /*buf*/, int len, int frame_number) {
-    static_cast<Session*>(arg)->HandleFrame(type, timestamp, len, frame_number);
-  }
-  static void OnClose(void* arg, int err, int result) { static_cast<Session*>(arg)->HandleClose(err, result); }
+  std::mutex queue_mtx;
+  std::condition_variable_any queue_cv;
+  std::deque<size_t> queue;
+  std::vector<std::jthread> workers;
+  std::jthread manager;
 
-  void HandleFrame(RTP_FRAME_TYPE type, int64_t timestamp, int len, int frame_number) {
-    if (type != FRAME_TYPE_VIDEO)
-      return;
-    const auto now = Clock::now();
-    std::lock_guard<std::mutex> lock(mtx);
-    if (stats.frames == 0) {
-      first_frame_time = now;
-      window_start = now;
-      stats.first_frame_ms = MsBetween(start_time, now);
-    }
-    ++stats.frames;
-    stats.bytes += len > 0 ? static_cast<uint64_t>(len) : 0;
-    stats.last_timestamp = timestamp;
-    last_frame_time = now;
+  mutable std::mutex history_mtx;
+  std::vector<RtspLoadSample> history;
 
-    if (have_frame_number) {
-      const int64_t expected = stats.last_frame_number + 1;
-      if (frame_number > expected)
-        stats.drops += static_cast<uint64_t>(frame_number - expected);
-      else if (frame_number < expected)
-        ++stats.reorders;
-    }
-    have_frame_number = true;
-    stats.last_frame_number = frame_number;
-
-    ++window_frames;
-    const double window_ms = MsBetween(window_start, now);
-    if (window_ms >= 1000.0) {
-      stats.fps = window_frames * 1000.0 / window_ms;
-      window_frames = 0;
-      window_start = now;
-    }
-    const double total_ms = MsBetween(first_frame_time, now);
-    if (stats.frames > 1 && total_ms > 0)
-      stats.avg_fps = (stats.frames - 1) * 1000.0 / total_ms;
-  }
-
-  void HandleClose(int err, int result) {
-    std::lock_guard<std::mutex> lock(mtx);
-    if (stopping)
-      return;
-    stats.state = SessionState::Failed;
-    stats.error = "closed by peer (err=" + std::to_string(err) + ", result=" + std::to_string(result) + ")";
-  }
-
-  void SetState(SessionState s, std::string error = {}) {
-    std::lock_guard<std::mutex> lock(mtx);
-    stats.state = s;
-    if (!error.empty())
-      stats.error = std::move(error);
-  }
-
-  void Run(std::stop_token st) {
+  void Enqueue(size_t i, double now_s) {
+    slots[i]->busy = true;
+    slots[i]->last_attempt_s = now_s;
+    ++in_flight;
     {
-      std::lock_guard<std::mutex> lock(mtx);
-      start_time = Clock::now();
-      stats.state = SessionState::Connecting;
+      std::lock_guard<std::mutex> lock(queue_mtx);
+      queue.push_back(i);
     }
-    auto client = std::make_unique<RTSPClient>();
-    const auto t0 = Clock::now();
-    if (client->openURL(cfg.url.c_str(), 1, cfg.timeout_sec) != 0) {
-      SetState(SessionState::Failed, "openURL failed");
-      BLAZE_LOG_WARN("[RTSP] session {} openURL failed: {}", cfg.id, cfg.display_url);
-      return;
-    }
-    if (st.stop_requested()) {
-      client->closeURL();
-      SetState(SessionState::Closed);
-      return;
-    }
-    if (client->playURL(&Session::OnFrame, this, &Session::OnClose, this) != 0) {
-      client->closeURL();
-      SetState(SessionState::Failed, "playURL failed");
-      BLAZE_LOG_WARN("[RTSP] session {} playURL failed: {}", cfg.id, cfg.display_url);
-      return;
-    }
-    {
-      std::unique_lock<std::mutex> lock(mtx);
-      stats.connect_ms = MsBetween(t0, Clock::now());
-      stats.width = client->videoWidth();
-      stats.height = client->videoHeight();
-      if (stats.state == SessionState::Connecting)
-        stats.state = SessionState::Playing;
-      // Sleep until Stop() is requested.
-      cv.wait(lock, st, [] { return false; });
-      stopping = true;
-    }
-    client->closeURL();  // same thread that opened it
-    client.reset();
-    std::lock_guard<std::mutex> lock(mtx);
-    if (stats.state != SessionState::Failed)
-      stats.state = SessionState::Closed;
+    queue_cv.notify_one();
   }
 
-  RtspSessionStats Snapshot() const {
-    std::lock_guard<std::mutex> lock(mtx);
-    RtspSessionStats s = stats;
-    if (stats.frames > 0)
-      s.idle_ms = MsBetween(last_frame_time, Clock::now());
-    if (s.idle_ms > 2000.0)
-      s.fps = 0.0;
-    return s;
+  void Worker(std::stop_token st) {
+    while (true) {
+      size_t i;
+      {
+        std::unique_lock<std::mutex> lock(queue_mtx);
+        if (!queue_cv.wait(lock, st, [&] { return !queue.empty(); }))
+          return;  // stop requested
+        i = queue.front();
+        queue.pop_front();
+      }
+      Slot& slot = *slots[i];
+      if (!st.stop_requested())
+        slot.session->Connect();
+      slot.busy = false;
+      --in_flight;
+    }
+  }
+
+  void Manager(std::stop_token st) {
+    double next_sample = 1.0;
+    std::mutex sleep_mtx;
+    std::condition_variable_any sleep_cv;
+    while (!st.stop_requested()) {
+      const double now = SecondsSince(start_time);
+      // Initial connects, paced.
+      int allow = ConnectsAllowed(now, started, in_flight, options.connects_per_sec, options.max_concurrent_connects);
+      while (allow-- > 0 && started < static_cast<int>(slots.size()))
+        Enqueue(static_cast<size_t>(started++), now);
+      // Reconnects: failed or dropped sessions, after the delay since their last attempt.
+      if (options.reconnect) {
+        const double delay = options.reconnect_delay_ms / 1000.0;
+        for (size_t i = 0; i < static_cast<size_t>(started); ++i) {
+          Slot& slot = *slots[i];
+          if (slot.busy || now - slot.last_attempt_s < delay)
+            continue;
+          if (options.max_concurrent_connects > 0 && in_flight >= options.max_concurrent_connects)
+            break;
+          if (slot.session->State() != SessionState::Failed)
+            continue;
+          slot.session->SetState(SessionState::Reconnecting);
+          Enqueue(i, now);
+        }
+      }
+      if (now >= next_sample) {
+        Sample(now);
+        next_sample = std::floor(now) + 1.0;
+      }
+      std::unique_lock<std::mutex> lock(sleep_mtx);
+      sleep_cv.wait_for(lock, st, std::chrono::milliseconds(20), [] { return false; });
+    }
+  }
+
+  void Sample(double t) {
+    RtspLoadSample s;
+    s.t_s = t;
+    for (const auto& slot : slots) {
+      const RtspSessionStats st = slot->session->Snapshot();
+      s.video_fps += st.video.fps;
+      s.mbps += st.video.mbps + st.audio.mbps;
+      s.rtp_lost += st.rtp_lost;
+      s.playing += st.state == SessionState::Playing;
+      s.connecting += st.state == SessionState::Connecting || st.state == SessionState::Reconnecting;
+      s.failed += st.state == SessionState::Failed;
+    }
+    std::lock_guard<std::mutex> lock(history_mtx);
+    if (history.size() >= kMaxHistory)
+      history.erase(history.begin());
+    history.push_back(s);
   }
 };
 
-RtspLoadTest::RtspLoadTest() = default;
+RtspLoadTest::RtspLoadTest() : impl_(std::make_unique<Impl>()) {}
 
 RtspLoadTest::~RtspLoadTest() { Stop(); }
 
-void RtspLoadTest::Start(const std::vector<RtspSessionConfig>& sessions) {
+void RtspLoadTest::Start(const std::vector<RtspSessionConfig>& sessions, const RtspLoadOptions& options) {
   Stop();
-  sessions_.reserve(sessions.size());
+  impl_ = std::make_unique<Impl>();  // previous results are dropped here
+  Impl& m = *impl_;
+  m.options = options;
+  m.slots.reserve(sessions.size());
   for (const auto& cfg : sessions) {
-    auto s = std::make_unique<Session>(cfg);
-    Session* raw = s.get();
-    s->thread = std::jthread([raw](std::stop_token st) { raw->Run(st); });
-    sessions_.push_back(std::move(s));
+    auto slot = std::make_unique<Impl::Slot>();
+    slot->session = std::make_unique<RtspSession>(cfg);
+    slot->session->SetState(SessionState::Waiting);
+    m.slots.push_back(std::move(slot));
   }
-  BLAZE_LOG_INFO("[RTSP] started {} session(s)", sessions.size());
+  m.start_time = Clock::now();
+  m.running = true;
+  const int workers = std::max(1, std::min<int>(options.max_concurrent_connects > 0 ? options.max_concurrent_connects : 64,
+                                                static_cast<int>(sessions.size())));
+  for (int i = 0; i < workers; ++i)
+    m.workers.emplace_back([&m](std::stop_token st) { m.Worker(st); });
+  m.manager = std::jthread([&m](std::stop_token st) { m.Manager(st); });
+  BLAZE_LOG_INFO("[RTSP] started {} session(s): {} connects/s, {} in flight, reconnect {}", sessions.size(), options.connects_per_sec,
+                 options.max_concurrent_connects, options.reconnect ? "on" : "off");
 }
 
 void RtspLoadTest::Stop() {
-  if (sessions_.empty())
+  Impl& m = *impl_;
+  if (!m.running)
     return;
-  for (auto& s : sessions_)
-    s->thread.request_stop();  // all sessions close in parallel
-  for (auto& s : sessions_) {
-    if (s->thread.joinable())
-      s->thread.join();
+  m.manager.request_stop();
+  if (m.manager.joinable())
+    m.manager.join();
+  for (auto& w : m.workers)
+    w.request_stop();
+  for (auto& w : m.workers)
+    if (w.joinable())
+      w.join();  // a connect in flight finishes first (bounded by its timeout)
+  m.workers.clear();
+
+  // Close every session in parallel (TEARDOWN may wait for the server).
+  std::atomic<size_t> next{0};
+  const size_t n = m.slots.size();
+  {
+    std::vector<std::jthread> closers;
+    for (size_t t = 0; t < std::min<size_t>(32, n); ++t) {
+      closers.emplace_back([&] {
+        for (size_t i = next++; i < n; i = next++) {
+          RtspSession& s = *m.slots[i]->session;
+          s.Close();
+          if (s.State() != SessionState::Failed)
+            s.SetState(SessionState::Closed);
+        }
+      });
+    }
   }
-  BLAZE_LOG_INFO("[RTSP] stopped {} session(s)", sessions_.size());
-  sessions_.clear();
+  m.Sample(SecondsSince(m.start_time));
+  m.elapsed_at_stop = SecondsSince(m.start_time);
+  m.running = false;
+  BLAZE_LOG_INFO("[RTSP] stopped {} session(s)", n);
 }
+
+bool RtspLoadTest::Running() const { return impl_->running; }
+
+double RtspLoadTest::ElapsedSec() const { return impl_->running ? SecondsSince(impl_->start_time) : impl_->elapsed_at_stop.load(); }
 
 std::vector<RtspSessionStats> RtspLoadTest::Snapshot() const {
   std::vector<RtspSessionStats> out;
-  out.reserve(sessions_.size());
-  for (const auto& s : sessions_)
-    out.push_back(s->Snapshot());
+  out.reserve(impl_->slots.size());
+  for (const auto& slot : impl_->slots)
+    out.push_back(slot->session->Snapshot());
   return out;
 }
+
+std::vector<RtspLoadSample> RtspLoadTest::History() const {
+  std::lock_guard<std::mutex> lock(impl_->history_mtx);
+  return impl_->history;
+}
+
+// ---------------------------------------------------------------- results
+
+namespace {
+std::string CsvField(const std::string& s) {
+  if (s.find_first_of(",\"\r\n") == std::string::npos)
+    return s;
+  std::string out = "\"";
+  for (char c : s) {
+    if (c == '"')
+      out += '"';
+    out += c;
+  }
+  return out + "\"";
+}
+}  // namespace
+
+void WriteStatsCsv(std::ostream& out, const std::vector<RtspSessionStats>& stats) {
+  out << "id,label,url,state,error,video_codec,width,height,video_frames,video_fps,avg_fps,video_mbps,key_interval_ms,gop_frames,"
+         "audio_codec,audio_frames,rtp_packets,rtp_lost,rtp_loss_rate,rtp_reordered,rtp_duplicates,rtp_resyncs,ts_backwards,ts_gaps,"
+         "jitter_ms,connect_ms,first_frame_ms,idle_ms,connects,disconnects,last_recovery_ms,replay_frame_number\n";
+  for (const auto& s : stats) {
+    out << s.id << ',' << CsvField(s.label) << ',' << CsvField(s.display_url) << ',' << SessionStateName(s.state) << ',' << CsvField(s.error) << ','
+        << CsvField(s.video_codec) << ',' << s.width << ',' << s.height << ',' << s.video.frames << ',' << s.video.fps << ',' << s.avg_fps << ','
+        << s.video.mbps << ',' << s.video.key_interval_ms << ',' << s.video.gop_frames << ',' << CsvField(s.audio_codec) << ',' << s.audio.frames
+        << ',' << s.rtp_packets << ',' << s.rtp_lost << ',' << s.rtp_loss_rate << ',' << s.rtp_reordered << ',' << s.rtp_duplicates << ','
+        << s.rtp_resyncs << ',' << s.video.ts_backwards << ',' << s.video.ts_gaps << ',' << s.video.jitter_ms << ',' << s.connect_ms << ','
+        << s.first_frame_ms << ',' << s.idle_ms << ',' << s.connects << ',' << s.disconnects << ',' << s.last_recovery_ms << ','
+        << s.replay_frame_number << '\n';
+  }
+}
+
+// ---------------------------------------------------------------- URL helpers
 
 std::string ExpandTemplate(const std::string& tmpl, const std::map<std::string, std::string>& vars) {
   std::string out;
@@ -215,17 +261,32 @@ std::string ExpandTemplate(const std::string& tmpl, const std::map<std::string, 
   return out;
 }
 
+namespace {
+// "scheme://userinfo@host..." -> positions of userinfo [begin, at); npos when there is none.
+bool FindUserInfo(const std::string& url, size_t& begin, size_t& at) {
+  const size_t scheme = url.find("://");
+  begin = scheme == std::string::npos ? 0 : scheme + 3;
+  at = url.find('@', begin);
+  const size_t slash = url.find('/', begin);
+  return at != std::string::npos && (slash == std::string::npos || at < slash);
+}
+}  // namespace
+
 std::string MaskCredentials(const std::string& url) {
-  size_t scheme = url.find("://");
-  size_t start = scheme == std::string::npos ? 0 : scheme + 3;
-  size_t at = url.find('@', start);
-  size_t slash = url.find('/', start);
-  if (at == std::string::npos || (slash != std::string::npos && slash < at))
+  size_t begin, at;
+  if (!FindUserInfo(url, begin, at))
     return url;
-  size_t colon = url.find(':', start);
+  const size_t colon = url.find(':', begin);
   if (colon == std::string::npos || colon > at)
-    return url;
+    return url;  // user only, no password
   return url.substr(0, colon + 1) + "***" + url.substr(at);
+}
+
+std::string StripCredentials(const std::string& url) {
+  size_t begin, at;
+  if (!FindUserInfo(url, begin, at))
+    return url;
+  return url.substr(0, begin) + url.substr(at + 1);
 }
 
 std::vector<std::pair<std::string, std::string>> ParseHostCsv(std::istream& in) {

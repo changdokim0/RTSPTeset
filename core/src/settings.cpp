@@ -103,6 +103,17 @@ bool Settings::Load(const std::filesystem::path& path) {
   rtsp.timeout_sec = static_cast<int>(ini.GetInt(L"rtsp", L"timeout_sec", d.rtsp.timeout_sec));
   rtsp.user = ini.Get(L"rtsp", L"user", d.rtsp.user);
   rtsp.password_env = ini.Get(L"rtsp", L"password_env", d.rtsp.password_env);
+  rtsp.transport = static_cast<int>(ini.GetInt(L"rtsp", L"transport", d.rtsp.transport));
+  if (rtsp.transport < 0 || rtsp.transport > 2)
+    rtsp.transport = d.rtsp.transport;
+  rtsp.playback = ini.GetInt(L"rtsp", L"playback", d.rtsp.playback) != 0;
+  rtsp.playback_start = ini.Get(L"rtsp", L"playback_start", d.rtsp.playback_start);
+  rtsp.playback_end = ini.Get(L"rtsp", L"playback_end", d.rtsp.playback_end);
+  rtsp.playback_scale = ini.Get(L"rtsp", L"playback_scale", d.rtsp.playback_scale);
+  rtsp.connects_per_sec = static_cast<int>(ini.GetInt(L"rtsp", L"connects_per_sec", d.rtsp.connects_per_sec));
+  rtsp.max_concurrent_connects = static_cast<int>(ini.GetInt(L"rtsp", L"max_concurrent_connects", d.rtsp.max_concurrent_connects));
+  rtsp.reconnect = ini.GetInt(L"rtsp", L"reconnect", d.rtsp.reconnect) != 0;
+  rtsp.reconnect_delay_ms = static_cast<int>(ini.GetInt(L"rtsp", L"reconnect_delay_ms", d.rtsp.reconnect_delay_ms));
   ApplyRuntimeDefaults();
   return true;
 }
@@ -134,6 +145,15 @@ bool Settings::Save(const std::filesystem::path& path) const {
   ok &= ini.SetInt(L"rtsp", L"timeout_sec", rtsp.timeout_sec);
   ok &= ini.Set(L"rtsp", L"user", rtsp.user);
   ok &= ini.Set(L"rtsp", L"password_env", rtsp.password_env);
+  ok &= ini.SetInt(L"rtsp", L"transport", rtsp.transport);
+  ok &= ini.SetInt(L"rtsp", L"playback", rtsp.playback ? 1 : 0);
+  ok &= ini.Set(L"rtsp", L"playback_start", rtsp.playback_start);
+  ok &= ini.Set(L"rtsp", L"playback_end", rtsp.playback_end);
+  ok &= ini.Set(L"rtsp", L"playback_scale", rtsp.playback_scale);
+  ok &= ini.SetInt(L"rtsp", L"connects_per_sec", rtsp.connects_per_sec);
+  ok &= ini.SetInt(L"rtsp", L"max_concurrent_connects", rtsp.max_concurrent_connects);
+  ok &= ini.SetInt(L"rtsp", L"reconnect", rtsp.reconnect ? 1 : 0);
+  ok &= ini.SetInt(L"rtsp", L"reconnect_delay_ms", rtsp.reconnect_delay_ms);
   return ok;
 }
 

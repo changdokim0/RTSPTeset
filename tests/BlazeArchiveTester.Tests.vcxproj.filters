@@ -25,6 +25,9 @@
     <ClCompile Include="test_player.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
+    <ClCompile Include="test_rtsp_probe.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="test_rtsp_url.cpp">
       <Filter>Tests</Filter>
     </ClCompile>

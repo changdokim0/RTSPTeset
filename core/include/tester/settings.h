@@ -43,6 +43,17 @@ struct RtspSettings {
   int timeout_sec = 5;
   std::string user = "admin";
   std::string password_env = "RTSP_TESTER_PASSWORD";
+  int transport = 1;  // tester::RtspTransport: 0 UDP, 1 TCP (interleaved), 2 multicast
+  // Playback (ONVIF replay) instead of live
+  bool playback = false;
+  std::string playback_start;  // epoch ms or "YYYY-MM-DD HH:MM:SS[Z]"
+  std::string playback_end;    // empty: open ended
+  std::string playback_scale = "1.0";
+  // Load pacing / recovery
+  int connects_per_sec = 0;  // 0: all at once
+  int max_concurrent_connects = 32;
+  bool reconnect = false;
+  int reconnect_delay_ms = 3000;
 };
 
 struct Settings {

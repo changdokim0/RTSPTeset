@@ -32,6 +32,9 @@
     <Filter Include="Module Under Test (read-only)\blaze_logger">
       <UniqueIdentifier>{30CDD60A-16E5-75CF-4D62-A98746DF48A7}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Other">
+      <UniqueIdentifier>{D1EA92AF-78C7-94AA-927C-7A3DCADF4BE3}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Playback">
       <UniqueIdentifier>{38BA5A6A-0EE3-8A2F-6369-478B98B1C8F0}</UniqueIdentifier>
     </Filter>
@@ -129,6 +132,12 @@
     </ClCompile>
     <ClCompile Include="..\modules\blaze_logger\blaze_logger.cc">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rtsp_probe.cpp">
+      <Filter>Other</Filter>
+    </ClCompile>
+    <ClCompile Include="src\rtsp_session.cpp">
+      <Filter>Other</Filter>
     </ClCompile>
     <ClCompile Include="src\archive_player.cpp">
       <Filter>Playback</Filter>
@@ -257,6 +266,12 @@
     </ClInclude>
     <ClInclude Include="..\modules\blaze_logger\blaze_logger.h">
       <Filter>Module Under Test (read-only)\blaze_logger</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\rtsp_probe.h">
+      <Filter>Other</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\rtsp_session.h">
+      <Filter>Other</Filter>
     </ClInclude>
     <ClInclude Include="include\tester\archive_player.h">
       <Filter>Playback</Filter>
