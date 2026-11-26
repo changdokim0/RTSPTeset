@@ -124,6 +124,7 @@ class PlaybackView {
   ImVec2 inj_pos_xy_{};
   int inj_button_ = 0;  // 1 press, 2 release
   int drag_frames_ = 0;
+  uint64_t selftest_gap_start_ = 0;
   uint64_t drag_presented_ = 0;
   Clock::time_point drag_mark_{};
   int frames_ = 0, slow_frames_ = 0;

@@ -347,3 +347,51 @@ TEST(PlayerData, ScrubShowsKeyFramesQuickly) {
   if (device)
     device->Release();
 }
+
+// Reverse playback must continue past a recording gap (GetPrevData across the gap, or the
+// Seek + GetStreamGop fallback), like forward playback does.
+// ARCHIVE_TEST_GAP_AFTER: a time a few seconds after the end of a recording gap.
+TEST(PlayerData, ReverseCrossesRecordingGap) {
+  uint64_t t = 0;
+  auto cfg = PlayerEnv(t);
+  auto after = ParseTime(Env("ARCHIVE_TEST_GAP_AFTER"));
+  if (!cfg || !after)
+    GTEST_SKIP() << "set ARCHIVE_TEST_BASE/DRIVES/CHANNEL/TIME and ARCHIVE_TEST_GAP_AFTER to run this test";
+  for (bool hw : {false}) {
+    ArchivePlayer p;
+    p.Configure(*cfg, hw ? DecodeMode::Hardware : DecodeMode::Software, nullptr);
+    p.Peek(*after);
+    ASSERT_TRUE(WaitIdle(p)) << p.Status();
+    auto first = Collect(p, 1);
+    ASSERT_FALSE(first.empty()) << p.Status();
+    p.Play(false, first[0]->timestamp_ms);
+    uint64_t prev = first[0]->timestamp_ms, jump_from = 0, jump_to = 0;
+    size_t frames = 0, after_jump = 0;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+    while (after_jump < 30 && std::chrono::steady_clock::now() < deadline) {
+      if (auto f = p.Front()) {
+        const uint64_t ts = f->frame->timestamp_ms;
+        p.PopFront();
+        ++frames;
+        if (!jump_to && prev > ts && prev - ts > 5000) {
+          jump_from = prev;
+          jump_to = ts;
+        } else if (jump_to) {
+          EXPECT_LT(ts, prev) << "not descending after the gap";
+          ++after_jump;
+        }
+        prev = ts;
+        continue;
+      }
+      if (p.State() == PlayState::Ended && !p.Busy())
+        break;
+      std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    std::printf("  reverse from %s: %zu frames, gap %s -> %s, %zu frames after it, state %d, status '%s', GetPrevData fallbacks %llu\n",
+                FormatLocal(first[0]->timestamp_ms).c_str(), frames, jump_from ? FormatLocal(jump_from).c_str() : "-",
+                jump_to ? FormatLocal(jump_to).c_str() : "-", after_jump, static_cast<int>(p.State()), p.Status().c_str(),
+                static_cast<unsigned long long>(p.Stats().prev_fallbacks));
+    EXPECT_GT(jump_to, 0u) << "reverse playback did not cross the gap (last frame " << FormatLocal(prev) << ")";
+    EXPECT_GE(after_jump, 30u);
+  }
+}

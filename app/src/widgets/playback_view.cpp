@@ -1,5 +1,7 @@
 #include "widgets/playback_view.h"
 
+#include <Windows.h>
+
 #include <algorithm>
 #include <cmath>
 
@@ -51,7 +53,7 @@ bool IconButton(const char* id, TransportIcon icon, bool on) {
 }
 
 constexpr size_t kMaxLabelledBoxes = 16;  // more boxes than this: label only the one under the mouse
-constexpr double kGapJumpMs = 2000;  // forward: a recording gap larger than this is skipped instantly
+constexpr double kGapJumpMs = 2000;  // a recording gap larger than this is skipped instantly (both directions)
 
 std::string TimeAndEpoch(uint64_t ms) { return tester::FormatLocal(ms) + " | " + std::to_string(ms); }
 }  // namespace
@@ -176,8 +178,12 @@ void PlaybackView::Update(ID3D11Device* device, ID3D11DeviceContext* context) {
       due = f->frame;
       continue;
     }
-    // Recording gap: jump over it instead of waiting in real time.
-    if (forward && ts - static_cast<double>(shown_ms_) > kGapJumpMs && now < ts) {
+    // Recording gap (either direction): jump over it instead of waiting in real time. Without this,
+    // reverse playback stopped at a gap: the clock was held at the shown frame (below) and never
+    // reached the older frame on the other side.
+    const double gap = forward ? ts - static_cast<double>(shown_ms_) : static_cast<double>(shown_ms_) - ts;
+    const bool before_due = forward ? now < ts : now > ts;
+    if (gap > kGapJumpMs && before_due) {
       Reanchor(ts);
       now = ts;
     }
@@ -624,8 +630,47 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
                std::chrono::duration<double, std::milli>(Clock::now() - selftest_wait_).count(), last_peek_ui_ms_);
       selftest_report_ += line;
       SelfTestStats("after release");
-      return finish("done\n");
+      // Optional: BLAZE_TESTER_SELFTEST_GAP=<time a few seconds after a recording gap> -> reverse
+      // playback from there must show a frame from before the gap.
+      char gap[64] = {};
+      if (GetEnvironmentVariableA("BLAZE_TESTER_SELFTEST_GAP", gap, sizeof(gap)) == 0)
+        return finish("done\n");
+      if (auto t = tester::ParseTime(gap)) {
+        RequestPeek(*t);
+        selftest_wait_ = Clock::now();
+        selftest_state_ = 20;
+        return false;
+      }
+      return finish("BLAZE_TESTER_SELFTEST_GAP: invalid time\ndone\n");
     }
+    case 20:  // peek after the gap shown -> reverse
+      if (peek_pending_) {
+        if (waited(15))
+          return finish("gap: peek NOT SHOWN\ndone\n");
+        return false;
+      }
+      selftest_gap_start_ = shown_ms_;
+      StartPlay(Mode::Reverse);
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 21;
+      return false;
+    case 21: {
+      const bool crossed = shown_ms_ + 5000 < selftest_gap_start_ && shown_ms_ != 0;
+      // Frames right after the gap take a few seconds of real time at 1x: allow 20 s.
+      if (!crossed && !waited(20) && mode_ == Mode::Reverse)
+        return false;
+      char line[240];
+      snprintf(line, sizeof(line), "gap: reverse from %s -> shown %s after %.1f s: %s\n", tester::FormatLocal(selftest_gap_start_).c_str(),
+               tester::FormatLocal(shown_ms_).c_str(), std::chrono::duration<double>(Clock::now() - selftest_wait_).count(),
+               crossed ? "CROSSED" : "STUCK at the gap");
+      selftest_report_ += line;
+      Pause();
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 22;
+      return false;
+    }
+    case 22:  // a few frames for the Archive Reader 'Time' field to follow before the sync check
+      return waited(0.3) ? finish("done\n") : false;
   }
   return true;
 }
