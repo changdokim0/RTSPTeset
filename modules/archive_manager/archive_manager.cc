@@ -188,7 +188,7 @@ void ArchiveManager::UnregisterChannelMetadata(const std::string& channel_uuid) 
 void ArchiveManager::UpdateChannelAddress(const std::string& channel_uuid, const std::string& mac_address, const std::string& ip_address,
                                           int channel_index) {
   // mac address is empty for ip camera
-  auto mac = mac_address.empty() ? std::nullopt : std::optional<std::string>(mac_address);
+  const std::optional<std::string> mac = mac_address.empty() ? std::nullopt : std::optional<std::string>(mac_address);
   {
     std::unique_lock<std::shared_mutex> lock(channel_metadata_mutex_);
     auto it = channel_metadata_map_.find(channel_uuid);
@@ -203,7 +203,7 @@ void ArchiveManager::UpdateChannelAddress(const std::string& channel_uuid, const
   for (const auto& worker : archive_workers) {
     for (const auto& io_worker : worker.second->GetIOWorkers()) {
       if (io_worker.second->GetChannelUUID() == channel_uuid) {
-        auto ip = ip_address.empty() ? io_worker.second->GetIpAddress() : std::optional<std::string>(ip_address);
+        const std::optional<std::string> ip = ip_address.empty() ? io_worker.second->GetIpAddress() : std::optional<std::string>(ip_address);
         io_worker.second->SetChannelMetadata(channel_index, mac, ip);
       }
     }

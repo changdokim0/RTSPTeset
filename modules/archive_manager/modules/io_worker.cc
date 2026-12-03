@@ -106,6 +106,7 @@ bool IOWorker::PushVideoChunkBuffer(std::filesystem::path save_driver, std::shar
   DoEncryption(media_datas);
   {
     std::unique_lock<std::shared_mutex> lock(media_buffer_mtx_);
+    media_datas->queued_time = std::chrono::steady_clock::now();
     media_buffers.push(media_datas);
   }
   QueueCheck();
@@ -954,11 +955,16 @@ void IOWorker::QueueCheck() {
   }
   //////////////////////////////////////////////
 
+  const auto now = std::chrono::steady_clock::now();
+  const auto drop_age = std::chrono::milliseconds(IOWORKER_QUEUE_DROP_AGE_MSEC);
   while (media_buffers.size() > buffer_size_) {
     if (media_buffers.empty())
       break;
 
     base_data = media_buffers.front();
+    if (base_data != nullptr && now - base_data->queued_time < drop_age)
+      break;
+
     if (auto t_buffer = std::dynamic_pointer_cast<StreamBuffer>(base_data)) {
       if (t_buffer->archive_type == kArchiveTypeFlushFileClose || t_buffer->archive_type == kArchiveTypeFlush) {
         is_flush_buffer = true;
@@ -986,6 +992,7 @@ void IOWorker::QueueCheck() {
       if (std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data)) {
         auto flush_stream = std::make_shared<StreamBuffer>();
         flush_stream->archive_type = flush_type;
+        flush_stream->queued_time = base_data->queued_time;
         media_buffers.front() = flush_stream;
         BLAZE_LOG_INFO("[ArchiveL] QueueCheck: replaced ArchiveChunkBuffer with StreamBuffer(flush) session[{}], stream[{}], new_front_type[{}]", channel_uuid_, stream_id_.c_str(), flush_type);
       }
@@ -1112,6 +1119,7 @@ void IOWorker::Flush(FlushType flush_type) {
     flush_datas->archive_type = kArchiveTypeFlushFileClose;
   else
     flush_datas->archive_type = kArchiveTypeFlush;
+  flush_datas->queued_time = std::chrono::steady_clock::now();
   media_buffers.push(flush_datas);
 }
 

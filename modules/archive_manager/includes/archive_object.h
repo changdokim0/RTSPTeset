@@ -28,6 +28,7 @@
  */
 
 #pragma once
+#include <chrono>
 #include <iostream>
 #include <memory>
 #include "archive_define.h"
@@ -44,6 +45,8 @@ class BaseBuffer {
  public:
   BaseBuffer() {}
   virtual ~BaseBuffer() {}
+
+  std::chrono::steady_clock::time_point queued_time{};
 };
 
 class ARCHIVE_MANAGER_API StreamBuffer : public BaseBuffer {
