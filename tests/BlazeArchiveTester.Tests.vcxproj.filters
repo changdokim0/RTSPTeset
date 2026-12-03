@@ -13,10 +13,16 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="archive_fixture.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
     <ClCompile Include="test_analysis.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="test_archive_data.cpp">
+      <Filter>Tests</Filter>
+    </ClCompile>
+    <ClCompile Include="test_archive_module.cpp">
       <Filter>Tests</Filter>
     </ClCompile>
     <ClCompile Include="test_hex_util.cpp">

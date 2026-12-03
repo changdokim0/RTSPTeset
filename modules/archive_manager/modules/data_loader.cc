@@ -49,12 +49,16 @@ bool DataLoader::LoadData(std::ifstream& file_handle_, ArchiveIndexHeader& index
     data_buffer_size_ = index_header.packet_size;
   }
 
-  std::streampos currentPos = file_handle_.tellg(); 
-  file_handle_.seekg(0, std::ios::end);             
-  long long fileSize = file_handle_.tellg();       
-  file_handle_.seekg(currentPos);           
+  // A failed or short read leaves failbit set, and every later tellg/seekg/read on the stream fails
+  // until it is cleared: one bad chunk made the rest of the file unreadable.
+  file_handle_.clear();
+  std::streampos currentPos = file_handle_.tellg();
+  file_handle_.seekg(0, std::ios::end);
+  long long fileSize = file_handle_.tellg();
+  file_handle_.seekg(currentPos);
 
-  if (index_header.file_offset + index_header.packet_size >= fileSize)
+  // A chunk may end exactly at the end of the file (">=" rejected the last chunk of such a file).
+  if (static_cast<long long>(index_header.file_offset) + index_header.packet_size > fileSize)
     return false;
 
   data_size_ = index_header.packet_size;
@@ -80,12 +84,13 @@ bool DataLoader::LoadPeekData(std::ifstream& file_handle_, ArchiveIndexHeader& i
     data_buffer_size_ = index_header.packet_size;
   }
 
+  file_handle_.clear();  // see LoadData
   std::streampos currentPos = file_handle_.tellg();
   file_handle_.seekg(0, std::ios::end);
   long long fileSize = file_handle_.tellg();
   file_handle_.seekg(currentPos);
 
-  if (index_header.file_offset + index_header.packet_size >= fileSize)
+  if (static_cast<long long>(index_header.file_offset) + index_header.packet_size > fileSize)
     return false;
 
   data_size_ = index_header.packet_size;
@@ -125,7 +130,9 @@ bool DataLoader::LoadPeekData(std::ifstream& file_handle_, ArchiveIndexHeader& i
         return false;
 
       file_handle_.read(data_buffer_.get() + header_size, video->packet_size);
-			index_header.packet_size = video->archive_header.packet_size + header_size + (sizeof(int) * 2) + sizeof(ArchiveType);
+      // `index_header` is the reader's cached index entry: changing its packet_size (as this did)
+      // made later full reads of the same chunk read a truncated chunk. Only the loaded size changes.
+      data_size_ = static_cast<unsigned int>(header_size) + video->packet_size;
       break;
     }
     else if (archive_type == kArchiveTypeAudio) {

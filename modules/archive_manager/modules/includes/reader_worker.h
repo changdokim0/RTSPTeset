@@ -77,6 +77,7 @@ class ReaderWorker
   std::mutex drive_mtx_;
   std::filesystem::path drive_;
 
+  std::filesystem::path SavePath();  // copy of save_path_ (SetData may change it on another thread)
   std::tm GetTmFromTimestamp(unsigned long long data_time);
   bool ParseHeader(std::string file_name, std::shared_ptr<ReaderObject> read_object);
   time_t getNextHourLastSecond(time_t timestamp, int add_hour, ArchiveReadType archive_read_type);

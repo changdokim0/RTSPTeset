@@ -160,9 +160,16 @@ std::optional<std::string> FileSearcher::GetNearestFolder(fs::path base_path, fs
     return GetNearestFolder(base_path, search_path.parent_path(), init_path, --path_level, init_level, archive_read_type, recursion_depth + 1);
   std::sort(result.begin(), result.end());
 
+  // fs::is_empty() without error_code throws filesystem_error (e.g. a folder removed meanwhile, or
+  // no permission) out of Seek / GetNextData / GetPrevData: treat such a folder as empty.
+  auto has_entries = [&](const std::string& folder) {
+    std::error_code ec;
+    const bool empty = fs::is_empty(base_path / folder, ec);
+    return !ec && !empty;
+  };
   if (archive_read_type == kArchiveReadNext) {
     for (auto filename : result) {
-      if (!fs::is_empty(base_path / filename)) {
+      if (has_entries(filename)) {
         folder_name = filename;
         break;
       }
@@ -170,7 +177,7 @@ std::optional<std::string> FileSearcher::GetNearestFolder(fs::path base_path, fs
   } else {
     folder_name = result.back();
     for (auto it = result.rbegin(); it != result.rend(); ++it) {
-      if (!fs::is_empty(base_path / *it)) {
+      if (has_entries(*it)) {
         folder_name = *it;
         break;
       }
@@ -233,77 +240,79 @@ std::optional<std::vector<Archive_FileInfo>> FileSearcher::GetNearestFileNames(f
     }
   }
 
+  std::optional<Archive_FileInfo> current_file;  // kArchiveReadNext: the latest file starting before data_time
   if (kArchiveReadNext == archive_read_type) {
-    Archive_FileInfo first_item;
+    // A file starting exactly at data_time is the target of a Seek (is_include_curfile), but for
+    // GetNextData (!is_include_curfile) it is the file that was just read: a file holding a single
+    // frame starts at that frame, and keeping it returned the same frame again and again.
     paths.erase(std::remove_if(paths.begin(), paths.end(),
-                               [data_time, & first_item](Archive_FileInfo x) { 
-        bool ret = ParseFileNameToTimestamp(x.file_name_) < data_time; 
-        if (ret)
-          first_item = x;
-        return ret; 
-      }), paths.end());
-
-    if (first_item.time_stamp_ != 0){
-      if (std::find_if(paths.begin(), paths.end(), [&first_item](Archive_FileInfo& obj) { return obj.file_name_.compare(first_item.file_name_) == 0; }) == paths.end()) {
-        if (is_include_curfile)
-          paths.insert(paths.begin(), first_item);
-      }
-    }
+                               [&](const Archive_FileInfo& x) {
+                                 const unsigned long long ts = ParseFileNameToTimestamp(x.file_name_);
+                                 if (ts < data_time && (!current_file || ts >= current_file->time_stamp_))
+                                   current_file = x;
+                                 return ts < data_time || (!is_include_curfile && ts == data_time);
+                               }),
+                paths.end());
   } else if (kArchiveReadPrev == archive_read_type) {
     paths.erase(std::remove_if(paths.begin(), paths.end(), [data_time](Archive_FileInfo x) { return ParseFileNameToTimestamp(x.file_name_) > data_time; }), paths.end());
   }
 
-  if (paths.size() >= 1)
-    return paths;
+  // 2. Nothing on the requested side of data_time in these two hours: take the files of the nearest
+  //    folder in that direction. (The current file alone does not count: it used to end the search,
+  //    so a Seek(Next) inside a recording gap failed until the hour of the last file was over.)
+  if (paths.empty()) {
+    int path_level = 0;
+    std::string path2 = GetFolderFrTime(data_time);
+    for (char ch : path2)
+      if (ch == '/')
+        path_level++;
 
+    path_level++;
+    std::optional<std::vector<std::string>> search_files = std::nullopt;
+    fs::path search_path = path2;
+    while (true) {
+      std::optional<std::string> near_folder_name =
+          GetNearestFolder(media_path, search_path.parent_path(), search_path, path_level, path_level, archive_read_type);
 
-  // 2. If there is no nearby file, find the file in the nearest folder and send it to
-  int path_level = 0;
-  std::string path2 = GetFolderFrTime(data_time);
-  for (char ch : path2)
-    if (ch == '/')
-      path_level++;
+      if (near_folder_name == std::nullopt)
+        break;  // prev / next files do not exist
 
-  path_level++;
-  std::optional<std::vector<std::string>> search_files = std::nullopt;
-  fs::path search_path = path2;
-  while (true) {
-    std::optional<std::string> near_folder_name =
-        GetNearestFolder(media_path, search_path.parent_path(), search_path, path_level, path_level, archive_read_type);
-
-    if (near_folder_name == std::nullopt) {
-      return std::nullopt;  //pre, next files do not exist.
-    }
-
-    search_files = GetFilesAndFolders(media_path.string() + "/" + near_folder_name.value(), false);
-    if (search_files == std::nullopt) {
-      search_path = near_folder_name.value();
-      continue;
-    }
+      search_files = GetFilesAndFolders(media_path.string() + "/" + near_folder_name.value(), false);
+      if (search_files == std::nullopt) {
+        search_path = near_folder_name.value();
+        continue;
+      }
 
       search_files.value().erase(std::remove_if(search_files.value().begin(), search_files.value().end(),
-                                              [&](const std::string& s) { return s.find(profile.ToString()) == std::string::npos; }),
-                               search_files.value().end());
+                                                [&](const std::string& s) { return s.find(profile.ToString()) == std::string::npos; }),
+                                 search_files.value().end());
 
-    if (search_files.value().size() <= 0) {
-      search_path = near_folder_name.value();
-      continue;
-    } else {
-      for (const auto& file_name : search_files.value()) {
-        unsigned long long timestamp = ParseFileNameToTimestamp(file_name);
-        if (timestamp > 0) {
-          std::string path = media_path.string() + "/" + near_folder_name.value();
-          paths.push_back(Archive_FileInfo(file_name, path, timestamp));
+      if (search_files.value().size() <= 0) {
+        search_path = near_folder_name.value();
+        continue;
+      } else {
+        for (const auto& file_name : search_files.value()) {
+          unsigned long long timestamp = ParseFileNameToTimestamp(file_name);
+          if (timestamp > 0) {
+            std::string path = media_path.string() + "/" + near_folder_name.value();
+            paths.push_back(Archive_FileInfo(file_name, path, timestamp));
+          }
         }
+        break;
       }
-      break;
     }
   }
+
+  if (is_include_curfile && current_file) {
+    if (std::find_if(paths.begin(), paths.end(), [&](const Archive_FileInfo& obj) { return obj.file_name_ == current_file->file_name_; }) ==
+        paths.end())
+      paths.insert(paths.begin(), *current_file);
+  }
+
   if (paths.size() > 0)
     return paths;
   else
     return std::nullopt;
-  //return search_files;
 }
 
 std::string FileSearcher::GetDatFileName(std::filesystem::path save_path, std::string session_id, std::string filetime, MediaProfile profile,

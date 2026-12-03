@@ -101,6 +101,10 @@ bool ArchiveWorker::RemoveIOWorker(std::string stream_id) {
 void ArchiveWorker::PushStream(std::string stream_id, std::shared_ptr<IOWorker> io_worker) {
   std::unique_lock<std::shared_mutex> lock(mtx_ioworkers_);
   BLAZE_LOG_INFO("[ArchiveL] PushStream : {}", stream_id);
+  // The callback was bound to the ArchiveWorker that created the IOWorker. After a move to this drive
+  // it must report here: DeleteDevice destroys the old worker (use after free).
+  io_worker->callback_write_status_iwtaw_ =
+      std::bind(&ArchiveWorker::CallbackWirteStatusIWTAW, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
   io_workers_[stream_id] = io_worker;
 }
 

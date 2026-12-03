@@ -128,4 +128,7 @@ class ARCHIVE_MANAGER_API ArchiveManager {
   static ArchiveManager* archive_manager_;
   std::atomic<bool> destroyed_{false};
   bool CheckWorkerDrive(std::string session_id, std::string save_driver, std::shared_ptr<ArchiveWorker> workerptr);
+  // Worker recording `stream_id` (nullptr when none). Callers hold mtx_worker. Never use
+  // archive_workers[...] for lookups: operator[] inserts a null worker for a missing drive.
+  std::shared_ptr<ArchiveWorker> FindStreamWorker(const std::string& stream_id);
 };
