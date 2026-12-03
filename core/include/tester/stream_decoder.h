@@ -50,6 +50,15 @@ class StreamDecoder {
   // Takes effect at the next Begin(). `device` is needed for Hardware.
   void SetMode(DecodeMode mode, ID3D11Device* device);
 
+  // Software decoding only. LowDelay: each picture comes out right after its packet (slice threads;
+  // camera streams usually have one slice per picture, so this is close to one core).
+  // Throughput: frame threads on all cores, pictures come out a few packets later (Drain() returns
+  // the rest). Takes effect at the next Begin().
+  enum class Threading { LowDelay, Throughput };
+  void SetThreading(Threading t) { threading_ = t; }
+  // The open software context uses another threading than requested (reopened at the next Begin()).
+  bool ThreadingPending() const { return ctx_ && !hw_active_ && threading_ != opened_threading_; }
+
   // Prepares for a new run of packets starting at an I-frame: (re)opens the context when the
   // codec or mode changed, otherwise only flushes it.
   bool Begin(Pnx::Media::VideoCodecType codec, std::string& error);
@@ -90,6 +99,8 @@ class StreamDecoder {
   bool hw_active_ = false;
   Pnx::Media::VideoCodecType codec_ = Pnx::Media::VideoCodecType::Unknown;
   DecodeMode opened_mode_ = DecodeMode::Software;
+  Threading threading_ = Threading::LowDelay;
+  Threading opened_threading_ = Threading::LowDelay;
   AVCodecContext* ctx_ = nullptr;
   AVPacket* packet_ = nullptr;
   AVFrame* frame_ = nullptr;

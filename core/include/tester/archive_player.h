@@ -66,6 +66,7 @@ struct PlayerStats {
   double avg_codec_ms = 0;     // send / receive
   double avg_transfer_ms = 0;  // HW surface -> CPU
   double avg_copy_ms = 0;      // into the YuvFrame
+  uint64_t next_repeats = 0;  // GetNextData returned nothing newer (repeat / went back, archive_manager); sought past it
   uint64_t frames_not_output = 0;  // decoded at high speed but not copied out (never shown)
   uint64_t meta_packets = 0;
   double avg_meta_parse_ms = 0;  // ONVIF XML -> boxes, per metadata packet
@@ -144,7 +145,8 @@ class ArchivePlayer {
   };
 
   // forward path
-  bool SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next);
+  // prefer_next: Seek(Next), else Seek(Prev); with `fallback` the other direction when that fails.
+  bool SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next, bool fallback = true);
   YuvFramePtr DecodeKeyFrame(uint64_t time_ms);
   bool FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts);
   bool PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before);
@@ -188,6 +190,8 @@ class ArchivePlayer {
   bool fwd_ready_ = false;
   bool fwd_have_key_ = false;
   uint64_t last_fed_ms_ = 0;  // newest packet fed to the decoder on the forward path
+  int fwd_repeats_ = 0;  // consecutive GetNextData calls without new video
+  uint64_t fwd_reseek_ms_ = 0;  // current step past the repeated frame (see ReadForward)
   bool need_begin_ = true;  // flush the decoder at the next I-frame (start of a new packet run)
   uint64_t fwd_anchor_ms_ = 0;  // last frame handed out on the forward path
   std::deque<YuvFramePtr> carry_;

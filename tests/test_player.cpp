@@ -457,3 +457,77 @@ TEST(PlayerData, ForwardThroughput) {
   if (device)
     device->Release();
 }
+
+// Software decoding speed: slice threads (low delay, what peek / step need) vs frame threads.
+TEST(PlayerData, SoftwareDecodeThreading) {
+  const std::string path = Env("ARCHIVE_TEST_FILE");
+  if (path.empty())
+    GTEST_SKIP() << "set ARCHIVE_TEST_FILE";
+  ArchiveFile file;
+  ASSERT_TRUE(file.Load(path, 1, 0).ok);
+  for (auto threading : {StreamDecoder::Threading::LowDelay, StreamDecoder::Threading::Throughput}) {
+    StreamDecoder dec;
+    dec.SetMode(DecodeMode::Software, nullptr);
+    dec.SetThreading(threading);
+    std::vector<YuvFramePtr> out;
+    std::string err;
+    bool started = false;
+    size_t pushed = 0;
+    const auto t0 = std::chrono::steady_clock::now();
+    for (const auto& r : file.Records()) {
+      if (!r.IsVideo())
+        continue;
+      if (!started) {
+        if (!r.IsKeyFrame())
+          continue;
+        ASSERT_TRUE(dec.Begin(r.codec, err)) << err;
+        started = true;
+      }
+      dec.Push(PayloadData(r), PayloadSize(r), r.timestamp_ms, out, err);
+      out.clear();  // keep memory flat; only the count matters
+      if (++pushed == 600)
+        break;
+    }
+    dec.Drain(out);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    std::printf("  SW %s: %zu frames in %.0f ms = %.0f fps (%.2f ms/frame)\n",
+                threading == StreamDecoder::Threading::LowDelay ? "low delay (slice threads)" : "throughput (frame threads)", pushed, ms,
+                pushed * 1000.0 / ms, ms / pushed);
+    EXPECT_EQ(dec.Times().frames, pushed);
+  }
+}
+
+// archive_manager: Seek(Next) at the last frame before a recording gap, then GetNextData, returns
+// that frame forever. Forward playback from inside a gap (peek shows the last frame before it) must
+// still reach the next recording. ARCHIVE_TEST_GAP_TIME: a time inside a recording gap.
+TEST(PlayerData, ForwardCrossesRecordingGap) {
+  uint64_t t = 0;
+  auto cfg = PlayerEnv(t);
+  auto in_gap = ParseTime(Env("ARCHIVE_TEST_GAP_TIME"));
+  if (!cfg || !in_gap)
+    GTEST_SKIP() << "set ARCHIVE_TEST_BASE/DRIVES/CHANNEL/TIME and ARCHIVE_TEST_GAP_TIME to run this test";
+  for (bool play : {false, true}) {  // step: SW low delay / play: SW frame threads
+    ArchivePlayer p;
+    p.Configure(*cfg, DecodeMode::Software, nullptr);
+    p.Peek(*in_gap);
+    ASSERT_TRUE(WaitIdle(p)) << p.Status();
+    auto first = Collect(p, 1);
+    ASSERT_FALSE(first.empty()) << p.Status();
+    const uint64_t before_gap = first[0]->timestamp_ms;
+    std::vector<YuvFramePtr> fwd;
+    if (play) {
+      p.Play(true, before_gap);
+      fwd = Collect(p, 10, 20000);
+    } else {
+      p.Step(true, before_gap);
+      ASSERT_TRUE(WaitIdle(p)) << p.Status();
+      fwd = Collect(p, 1);
+    }
+    ASSERT_FALSE(fwd.empty()) << (play ? "play" : "step") << ": " << p.Status();
+    std::printf("  %s from %s -> %s (GetNextData repeats sought past: %llu)\n", play ? "play" : "step", FormatLocal(before_gap).c_str(),
+                FormatLocal(fwd[0]->timestamp_ms).c_str(), static_cast<unsigned long long>(p.Stats().next_repeats));
+    EXPECT_GT(fwd[0]->timestamp_ms, *in_gap) << "did not reach the recording after the gap";
+    for (size_t i = 1; i < fwd.size(); ++i)
+      EXPECT_GT(fwd[i]->timestamp_ms, fwd[i - 1]->timestamp_ms);
+  }
+}

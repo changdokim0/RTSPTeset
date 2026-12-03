@@ -66,13 +66,18 @@ bool StreamDecoder::Open(Pnx::Media::VideoCodecType codec, bool hw, std::string&
     Close();
     return false;
   }
-  // Surveillance streams are I/P only: output each picture as soon as it is decoded so playback
-  // and frame stepping see exactly the frame that was just read.
-  ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
   if (hw) {
+    // Surveillance streams are I/P only: output each picture as soon as it is decoded so peek and
+    // frame stepping see exactly the frame that was just read.
+    ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
     ctx_->hw_device_ctx = av_buffer_ref(hw_device_);
     ctx_->get_format = ffmpeg::GetD3D11Format;
+  } else if (threading_ == Threading::Throughput) {
+    // Frame threads decode several pictures in parallel (FFmpeg disables them with LOW_DELAY).
+    ctx_->thread_count = 0;  // one per core (FFmpeg caps the automatic count)
+    ctx_->thread_type = FF_THREAD_FRAME | FF_THREAD_SLICE;
   } else {
+    ctx_->flags |= AV_CODEC_FLAG_LOW_DELAY;
     ctx_->thread_count = 0;
     ctx_->thread_type = FF_THREAD_SLICE;  // slice threads add no latency (frame threads would)
   }
@@ -89,11 +94,12 @@ bool StreamDecoder::Open(Pnx::Media::VideoCodecType codec, bool hw, std::string&
 
 bool StreamDecoder::Begin(Pnx::Media::VideoCodecType codec, std::string& error) {
   have_last_output_ = false;  // a new run of packets: its first picture is always returned
-  if (ctx_ && codec == codec_ && mode_ == opened_mode_) {
+  if (ctx_ && codec == codec_ && mode_ == opened_mode_ && threading_ == opened_threading_) {
     avcodec_flush_buffers(ctx_);
     return true;
   }
   opened_mode_ = mode_;
+  opened_threading_ = threading_;
   fallback_reason_.clear();
   if (mode_ == DecodeMode::Hardware) {
     std::string hw_error;

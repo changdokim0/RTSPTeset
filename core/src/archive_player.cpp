@@ -25,6 +25,8 @@ using Clock = std::chrono::steady_clock;
 constexpr size_t kForwardQueue = 8;          // decoded frames waiting for the UI (forward)
 constexpr size_t kReverseQueue = 16;         // reverse: larger, GOP decodes come in bursts
 constexpr int kMaxReadsToTarget = 3000;      // GetNextData calls allowed while seeking to a frame
+constexpr int kRepeatsBeforeReseek = 3;      // GetNextData calls returning nothing new before seeking past
+constexpr uint64_t kMaxReseekMs = 24ull * 3600 * 1000;  // give up (end of data) beyond this
 constexpr size_t kReversePrefetchBelow = 6;  // load the previous GOP when fewer frames remain
 constexpr size_t kMaxReverseBytes = size_t(1536) << 20;
 
@@ -306,13 +308,15 @@ void ArchivePlayer::Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::M
   }
 }
 
-bool ArchivePlayer::SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next) {
+bool ArchivePlayer::SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next, bool fallback) {
   ArchiveManager* am = AcquireArchiveManagerFor(cfg_);
   const ArchiveReadType first = prefer_next ? kArchiveReadNext : kArchiveReadPrev;
   const ArchiveReadType second = prefer_next ? kArchiveReadPrev : kArchiveReadNext;
   reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
   if (am->Seek(cfg_.channel_id, ToPnx(time_ms), first, reader))
     return true;
+  if (!fallback)
+    return false;
   reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
   return am->Seek(cfg_.channel_id, ToPnx(time_ms), second, reader);
 }
@@ -381,6 +385,7 @@ bool ArchivePlayer::ReadForward() {
     return false;
   std::vector<YuvFramePtr> frames;
   bool jumped_back = false;
+  bool progressed = false;  // video newer than anything fed so far (fed, or waiting for its I-frame)
   while (group->GetNumber() > 0) {
     std::shared_ptr<PnxMediaData> d = group->PopFront();
     if (!d || !d->data)
@@ -404,11 +409,13 @@ bool ArchivePlayer::ReadForward() {
     auto v = std::dynamic_pointer_cast<Pnx::Media::VideoSourceFrame>(d->data);
     if (d->type != Pnx::Media::MediaType::Video || !v)
       continue;
-    if (fwd_have_key_ && ts <= last_fed_ms_) {
+    // Forward playback never goes back: older data is never fed (also after the decoder was drained).
+    if (last_fed_ms_ && ts <= last_fed_ms_) {
       if (last_fed_ms_ - ts > 1000)
-        jumped_back = true;  // the reader went backwards: do not feed old data into the stream
+        jumped_back = true;  // the reader went backwards (archive_manager)
       continue;              // otherwise: already decoded (overlap with the GOP fetched for the seek)
     }
+    progressed = true;
     const bool key = v->frameType == Pnx::Media::VideoFrameType::I_FRAME;
     if (!fwd_have_key_ && !key) {
       std::lock_guard<std::mutex> lock(mtx_);
@@ -421,11 +428,37 @@ bool ArchivePlayer::ReadForward() {
   }
   for (auto& f : frames)
     carry_.push_back(std::move(f));
+  // archive_manager stalls forward reading in two ways (see the reader tests):
+  //  - after Seek(Next) at the last frame before a recording gap, GetNextData returns that frame again
+  //    and again, and so does a Seek(Next) shortly after it (still inside that file's range);
+  //  - GetNextData (or a Seek that fell back to Prev) jumps back in time.
+  // Either way nothing newer arrives. A Seek(Next) inside the gap lands on the next recording, so seek
+  // again further and further past the last frame (1 ms, 1 s, 2 s, 4 s, ...): the first seek that gets
+  // out lands at the next recording's start, so no data is skipped.
   if (jumped_back) {
     std::lock_guard<std::mutex> lock(mtx_);
     ++stats_.ts_regressions;
-    status_ = "stopped: GetNextData went back in time after " + FormatLocal(last_fed_ms_) + " (archive_manager)";
-    return carry_.empty() ? false : true;
+  }
+  if (progressed || !last_fed_ms_) {
+    fwd_repeats_ = 0;
+    fwd_reseek_ms_ = 0;
+  } else if (++fwd_repeats_ >= kRepeatsBeforeReseek || jumped_back) {
+    fwd_repeats_ = 0;
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      ++stats_.next_repeats;
+    }
+    // Seek(Next) only: a fallback to Seek(Prev) would go back again. A failed Seek(Next) moves further.
+    while (true) {
+      fwd_reseek_ms_ = fwd_reseek_ms_ == 0 ? 1 : fwd_reseek_ms_ == 1 ? 1000 : fwd_reseek_ms_ * 2;
+      if (fwd_reseek_ms_ > kMaxReseekMs)
+        return false;  // nothing after it: end of data
+      const bool ok = SeekReader(fwd_reader_, last_fed_ms_ + fwd_reseek_ms_, true, false);
+      BLAZE_LOG_WARN("[Player] GetNextData {} after {} (archive_manager); Seek(Next) +{} ms {}", jumped_back ? "went back" : "repeats",
+                     last_fed_ms_, fwd_reseek_ms_, ok ? "ok" : "failed");
+      if (ok)
+        break;
+    }
   }
   return true;
 }
@@ -435,6 +468,8 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
   fwd_have_key_ = false;
   need_begin_ = true;  // new run of packets: flush the decoder at the first I-frame
   last_fed_ms_ = 0;
+  fwd_repeats_ = 0;
+  fwd_reseek_ms_ = 0;
   carry_.clear();
 
   PlayerStats::SeekTiming tm;
@@ -478,6 +513,11 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
   tm.seek_next = MsSince(t0);
   t0 = Clock::now();
   for (int i = 0; fwd_reader_ && i < kMaxReadsToTarget; ++i) {
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      if (quit_)
+        break;
+    }
     if (!ReadForward())
       break;  // end of data
     while (!carry_.empty() && carry_.front()->timestamp_ms <= time_ms) {
@@ -486,6 +526,19 @@ bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) 
     }
     if (!carry_.empty())
       break;
+  }
+  if (carry_.empty() && fwd_have_key_) {
+    // Reading stopped (end of data) while a frame-threaded decoder still holds pictures.
+    std::vector<YuvFramePtr> rest;
+    decoder_.Drain(rest);
+    need_begin_ = true;
+    fwd_have_key_ = false;  // the decoder was flushed: continue from the next I-frame
+    for (auto& f : rest) {
+      if (f->timestamp_ms <= time_ms)
+        last_le = f;
+      else
+        carry_.push_back(std::move(f));
+    }
   }
   tm.read_next = MsSince(t0);
   tm.total = MsSince(t_start);
@@ -618,10 +671,26 @@ bool ArchivePlayer::Produce() {
     reverse = state_ == PlayState::Reverse;
   }
   UpdateOutputInterval();
+  auto interrupted = [&] {  // a command (pause, peek, ...) or shutdown is waiting
+    std::lock_guard<std::mutex> lock(mtx_);
+    return quit_ || !cmds_.empty();
+  };
   if (!reverse) {
     while (carry_.empty()) {
-      if (!ReadForward())
-        return false;
+      if (interrupted())
+        return true;
+      if (!ReadForward()) {
+        // End of data: a frame-threaded decoder still holds the last pictures.
+        std::vector<YuvFramePtr> rest;
+        decoder_.Drain(rest);
+        need_begin_ = true;
+        fwd_ready_ = false;
+        for (auto& f : rest)
+          carry_.push_back(std::move(f));
+        if (carry_.empty())
+          return false;
+        break;
+      }
     }
     YuvFramePtr f = carry_.front();
     carry_.pop_front();
@@ -637,6 +706,8 @@ bool ArchivePlayer::Produce() {
     return true;
   }
   while (rev_buffer_.empty()) {
+    if (interrupted())
+      return true;
     if (!LoadPreviousGop())
       return false;
   }
@@ -655,6 +726,9 @@ bool ArchivePlayer::Produce() {
 
 void ArchivePlayer::Execute(const Cmd& c) {
   decoder_.SetOutputInterval(0);  // exact pictures for peek / step / play preparation
+  // Software decoding: frame threads (all cores) while playing; peek / step need each picture right
+  // after its packet (low delay). Takes effect when the decoder restarts at the next I-frame.
+  decoder_.SetThreading(c.type == CmdType::Play ? StreamDecoder::Threading::Throughput : StreamDecoder::Threading::LowDelay);
   auto set_state = [&](PlayState s) {
     std::lock_guard<std::mutex> lock(mtx_);
     state_ = s;
@@ -756,7 +830,8 @@ void ArchivePlayer::Execute(const Cmd& c) {
       play_generation_ = c.generation;
       const uint64_t anchor = c.time_ms;
       if (c.forward) {
-        if (!fwd_ready_ || fwd_anchor_ms_ != anchor)
+        // A decoder switching to frame threads restarts at the GOP's I-frame: prepare again.
+        if (!fwd_ready_ || fwd_anchor_ms_ != anchor || decoder_.ThreadingPending())
           PrepareForward(anchor, nullptr);  // frames up to `anchor` were already shown
         rev_ready_ = false;
         set_state(fwd_ready_ ? PlayState::Playing : PlayState::Ended);
