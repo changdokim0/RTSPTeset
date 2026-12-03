@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdlib>
 
 #include <fstream>
 
@@ -102,6 +103,7 @@ void PlaybackView::Reanchor(double media_ms) {
 void PlaybackView::StartPlay(Mode m) {
   if (!player_ || shown_ms_ == 0)
     return;
+  player_->SetSpeed(Speed());
   player_->Play(m == Mode::Forward, shown_ms_);
   mode_ = m;
   active_ = true;
@@ -342,6 +344,7 @@ void PlaybackView::DrawControls() {
     const double now = mode_ == Mode::Paused ? static_cast<double>(shown_ms_) : MediaNow();
     --speed_index_;
     Reanchor(now);
+    player_->SetSpeed(Speed());
   }
   ImGui::SetItemTooltip("Slower");
   ImGui::SameLine();
@@ -351,6 +354,7 @@ void PlaybackView::DrawControls() {
     const double now = mode_ == Mode::Paused ? static_cast<double>(shown_ms_) : MediaNow();
     ++speed_index_;
     Reanchor(now);
+    player_->SetSpeed(Speed());
   }
   ImGui::SetItemTooltip("Faster");
   ImGui::SameLine();
@@ -463,7 +467,10 @@ void PlaybackView::DrawStats() {
               fps_, effective_speed_, static_cast<unsigned long long>(presented_), static_cast<unsigned long long>(skipped_presents_));
   ImGui::Text("GetNextData %llu calls, avg %.2f ms | GetPrevData %llu calls, avg %.2f ms", static_cast<unsigned long long>(st.next_calls),
               st.avg_next_ms, static_cast<unsigned long long>(st.prev_calls), st.avg_prev_ms);
-  ImGui::Text("decoded %llu frames, avg %.2f ms/frame | %s%s", static_cast<unsigned long long>(st.frames_decoded), st.avg_decode_ms,
+  ImGui::Text("decoded %llu frames, avg %.2f ms/frame (codec %.2f, GPU->CPU %.2f, copy %.2f) | high speed: %llu decoded but not copied | "
+              "metadata parse %.2f ms | %s%s",
+              static_cast<unsigned long long>(st.frames_decoded + st.frames_not_output), st.avg_decode_ms, st.avg_codec_ms, st.avg_transfer_ms,
+              st.avg_copy_ms, static_cast<unsigned long long>(st.frames_not_output), st.avg_meta_parse_ms,
               st.hardware ? "HW (D3D11VA)" : "SW", st.fallback.empty() ? "" : (" - HW unavailable: " + st.fallback).c_str());
   ImGui::Text("reverse buffer %zu frames (%zu MB) | P-frames skipped before first I-frame %llu", st.reverse_buffered, st.reverse_buffered_mb,
               static_cast<unsigned long long>(st.skipped_until_key));
@@ -630,6 +637,18 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
                std::chrono::duration<double, std::milli>(Clock::now() - selftest_wait_).count(), last_peek_ui_ms_);
       selftest_report_ += line;
       SelfTestStats("after release");
+      // Optional: BLAZE_TESTER_SELFTEST_SPEED=<index into kSpeeds, 7 = 16x> -> forward playback at that
+      // speed for 6 s through the real UI path.
+      if (char sp[8] = {}; GetEnvironmentVariableA("BLAZE_TESTER_SELFTEST_SPEED", sp, sizeof(sp)) > 0) {
+        speed_index_ = std::clamp(std::atoi(sp), 0, kSpeedCount - 1);
+        selftest_gap_start_ = shown_ms_;  // media position at the start
+        selftest_presented_start_ = presented_;
+        selftest_skipped_start_ = skipped_presents_;
+        StartPlay(Mode::Forward);
+        selftest_wait_ = Clock::now();
+        selftest_state_ = 30;
+        return false;
+      }
       // Optional: BLAZE_TESTER_SELFTEST_GAP=<time a few seconds after a recording gap> -> reverse
       // playback from there must show a frame from before the gap.
       char gap[64] = {};
@@ -671,6 +690,26 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
     }
     case 22:  // a few frames for the Archive Reader 'Time' field to follow before the sync check
       return waited(0.3) ? finish("done\n") : false;
+    case 30: {  // speed test running
+      if (!waited(6) && mode_ == Mode::Forward)
+        return false;
+      const double wall = std::chrono::duration<double>(Clock::now() - selftest_wait_).count();
+      const tester::PlayerStats st = player_->Stats();
+      char line[400];
+      snprintf(line, sizeof(line),
+               "speed %s: media %.1fx over %.1f s (last 1 s window %.2fx) | shown %.0f/s, decoded-not-shown %llu | player: GetNextData %.2f ms, "
+               "decode %.2f ms (codec %.2f, transfer %.2f, copy %.2f), %s\n",
+               kSpeedLabels[speed_index_], (static_cast<double>(shown_ms_) - static_cast<double>(selftest_gap_start_)) / 1000.0 / wall, wall,
+               effective_speed_, static_cast<double>(presented_ - selftest_presented_start_) / wall,
+               static_cast<unsigned long long>(skipped_presents_ - selftest_skipped_start_), st.avg_next_ms, st.avg_decode_ms, st.avg_codec_ms,
+               st.avg_transfer_ms, st.avg_copy_ms, st.hardware ? "HW" : "SW");
+      selftest_report_ += line;
+      SelfTestStats("speed test");
+      Pause();
+      selftest_wait_ = Clock::now();
+      selftest_state_ = 22;
+      return false;
+    }
   }
   return true;
 }

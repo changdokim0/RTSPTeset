@@ -395,3 +395,65 @@ TEST(PlayerData, ReverseCrossesRecordingGap) {
     EXPECT_GE(after_jump, 30u);
   }
 }
+
+// Forward playback throughput without UI pacing: how fast can the player deliver frames, and
+// where does the time go? (16x of a 30 fps stream needs ~480 frames/s.)
+TEST(PlayerData, ForwardThroughput) {
+  uint64_t t = 0;
+  auto cfg = PlayerEnv(t);
+  if (!cfg)
+    GTEST_SKIP() << "set ARCHIVE_TEST_BASE/DRIVES/CHANNEL/TIME to run this test";
+  ID3D11Device* device = nullptr;
+  ID3D11DeviceContext* context = nullptr;
+  D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr,
+                    &context);
+  struct Run {
+    bool hw;
+    double speed;
+  };
+  for (const Run run : {Run{true, 1.0}, Run{true, 16.0}, Run{false, 16.0}}) {
+    const bool hw = run.hw;
+    if (hw && !device)
+      continue;
+    ArchivePlayer p;
+    p.Configure(*cfg, hw ? DecodeMode::Hardware : DecodeMode::Software, device);
+    p.Peek(t);
+    ASSERT_TRUE(WaitIdle(p)) << p.Status();
+    auto first = Collect(p, 1);
+    ASSERT_FALSE(first.empty()) << p.Status();
+    const PlayerStats before = p.Stats();
+    p.SetSpeed(run.speed);  // > 2x: pictures the UI would skip are not copied out
+    p.Play(true, first[0]->timestamp_ms);
+    const auto t0 = std::chrono::steady_clock::now();
+    uint64_t frames = 0, first_ts = 0, last_ts = 0;
+    while (std::chrono::steady_clock::now() - t0 < std::chrono::seconds(5)) {
+      if (auto f = p.Front()) {
+        if (!first_ts)
+          first_ts = f->frame->timestamp_ms;
+        last_ts = f->frame->timestamp_ms;
+        ++frames;
+        p.PopFront();
+      } else if (p.State() == PlayState::Ended) {
+        break;
+      } else {
+        std::this_thread::yield();
+      }
+    }
+    const double wall_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    p.Pause(last_ts);
+    WaitIdle(p, 5000);
+    const PlayerStats s = p.Stats();
+    const uint64_t calls = s.next_calls - before.next_calls;
+    std::printf("  %s speed %4.1f: %llu frames out (%llu decoded, not copied) in %.0f ms = %.0f fps, media %.1fx | GetNextData %llu calls avg %.2f ms (%.2f frames/call) | "
+                "decode %.2f ms/frame = codec %.2f + transfer %.2f + copy %.2f | meta %llu packets, parse %.2f ms each\n",
+                hw ? "HW" : "SW", run.speed, static_cast<unsigned long long>(frames),
+                static_cast<unsigned long long>(s.frames_not_output - before.frames_not_output), wall_ms, frames * 1000.0 / wall_ms,
+                last_ts > first_ts ? (last_ts - first_ts) / wall_ms : 0.0, static_cast<unsigned long long>(calls), s.avg_next_ms,
+                calls ? static_cast<double>(frames) / static_cast<double>(calls) : 0.0, s.avg_decode_ms, s.avg_codec_ms, s.avg_transfer_ms,
+                s.avg_copy_ms, static_cast<unsigned long long>(s.meta_packets - before.meta_packets), s.avg_meta_parse_ms);
+  }
+  if (context)
+    context->Release();
+  if (device)
+    device->Release();
+}

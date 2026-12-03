@@ -62,6 +62,13 @@ struct PlayerStats {
   size_t reverse_buffered_mb = 0;
   bool hardware = false;
   std::string fallback;  // why HW decoding was not used
+  // Decoder time per decoded frame, split by step (ms).
+  double avg_codec_ms = 0;     // send / receive
+  double avg_transfer_ms = 0;  // HW surface -> CPU
+  double avg_copy_ms = 0;      // into the YuvFrame
+  uint64_t frames_not_output = 0;  // decoded at high speed but not copied out (never shown)
+  uint64_t meta_packets = 0;
+  double avg_meta_parse_ms = 0;  // ONVIF XML -> boxes, per metadata packet
   // Last seek / peek, split by step (ms).
   struct SeekTiming {
     double seek_gop = 0;     // Seek(Prev) + GetStreamGop for the GOP holding the target
@@ -93,6 +100,9 @@ class ArchivePlayer {
   void Scrub(uint64_t time_ms);
   // `shown_ms` is the timestamp of the frame currently on screen (0 = none).
   void Play(bool forward, uint64_t shown_ms);
+  // Playback speed (1 = real time). Above ~2x the UI cannot show every frame (it refreshes at
+  // ~60 Hz), so pictures it would skip are decoded but not copied out of the decoder.
+  void SetSpeed(double speed) { speed_ = speed; }
   void Pause(uint64_t shown_ms);
   void Step(bool forward, uint64_t shown_ms);
 
@@ -165,6 +175,8 @@ class ArchivePlayer {
   ReaderConfig cfg_;
   bool configured_ = false;
   StreamDecoder decoder_;
+  std::atomic<double> speed_{1.0};
+  void UpdateOutputInterval();  // worker thread: decoder output thinning from speed_ and state_
   // HW decode runs on the player's own D3D11 device (same GPU as the UI's). Sharing the UI device
   // made every frame's GPU->CPU copy wait for the UI thread's rendering / vsync (~50 ms per frame).
   ID3D11Device* ui_device_ = nullptr;

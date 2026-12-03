@@ -267,6 +267,18 @@ void ArchivePlayer::Run() {
   }
 }
 
+void ArchivePlayer::UpdateOutputInterval() {
+  bool playing;
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    playing = state_ == PlayState::Playing || state_ == PlayState::Reverse;
+  }
+  // The UI shows at most ~60 pictures per second; keep a 25 % margin so it always has one per refresh.
+  constexpr double kUiFps = 60.0 / 0.75;
+  const double speed = speed_;
+  decoder_.SetOutputInterval(playing && speed > 2.0 ? static_cast<uint64_t>(speed * 1000.0 / kUiFps) : 0);
+}
+
 void ArchivePlayer::Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::Media::VideoCodecType codec, bool key,
                            std::vector<YuvFramePtr>& out) {
   std::string err;
@@ -286,6 +298,12 @@ void ArchivePlayer::Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::M
   Average(stats_.avg_decode_ms, stats_.frames_decoded ? stats_.frames_decoded : 1, ms);
   stats_.hardware = decoder_.Hardware();
   stats_.fallback = decoder_.FallbackReason();
+  stats_.frames_not_output = decoder_.Times().not_output;
+  if (const auto& t = decoder_.Times(); t.frames) {
+    stats_.avg_codec_ms = t.decode / static_cast<double>(t.frames);
+    stats_.avg_transfer_ms = t.transfer / static_cast<double>(t.frames);
+    stats_.avg_copy_ms = t.copy / static_cast<double>(t.frames);
+  }
 }
 
 bool ArchivePlayer::SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next) {
@@ -372,8 +390,12 @@ bool ArchivePlayer::ReadForward() {
       std::string_view text(reinterpret_cast<const char*>(d->data->data()), d->data->dataSize());
       MetaFrame mf;
       mf.timestamp_ms = ts;
+      const auto t_parse = Clock::now();
       mf.boxes = ParseOnvifBoxes(text, &mf.source);
+      const double parse_ms = MsSince(t_parse);
       std::lock_guard<std::mutex> lock(mtx_);
+      ++stats_.meta_packets;
+      Average(stats_.avg_meta_parse_ms, stats_.meta_packets, parse_ms);
       meta_out_.push_back(std::move(mf));
       while (meta_out_.size() > 4000)
         meta_out_.pop_front();
@@ -595,6 +617,7 @@ bool ArchivePlayer::Produce() {
       return true;
     reverse = state_ == PlayState::Reverse;
   }
+  UpdateOutputInterval();
   if (!reverse) {
     while (carry_.empty()) {
       if (!ReadForward())
@@ -631,6 +654,7 @@ bool ArchivePlayer::Produce() {
 }
 
 void ArchivePlayer::Execute(const Cmd& c) {
+  decoder_.SetOutputInterval(0);  // exact pictures for peek / step / play preparation
   auto set_state = [&](PlayState s) {
     std::lock_guard<std::mutex> lock(mtx_);
     state_ = s;

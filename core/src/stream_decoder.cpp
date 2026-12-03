@@ -1,5 +1,6 @@
 #include "tester/stream_decoder.h"
 
+#include <chrono>
 #include <cstring>
 
 extern "C" {
@@ -12,6 +13,11 @@ extern "C" {
 namespace tester {
 
 using ffmpeg::AvError;
+
+namespace {
+using Clock = std::chrono::steady_clock;
+double MsSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+}  // namespace
 
 StreamDecoder::~StreamDecoder() {
   Close();
@@ -82,6 +88,7 @@ bool StreamDecoder::Open(Pnx::Media::VideoCodecType codec, bool hw, std::string&
 }
 
 bool StreamDecoder::Begin(Pnx::Media::VideoCodecType codec, std::string& error) {
+  have_last_output_ = false;  // a new run of packets: its first picture is always returned
   if (ctx_ && codec == codec_ && mode_ == opened_mode_) {
     avcodec_flush_buffers(ctx_);
     return true;
@@ -100,12 +107,20 @@ bool StreamDecoder::Begin(Pnx::Media::VideoCodecType codec, std::string& error) 
 bool StreamDecoder::ToYuv(AVFrame* frame, YuvFrame& out) {
   AVFrame* src = frame;
   if (frame->hw_frames_ctx) {
+    const auto t0 = Clock::now();
     av_frame_unref(sw_frame_);
-    if (av_hwframe_transfer_data(sw_frame_, frame, 0) < 0)
+    const int ret = av_hwframe_transfer_data(sw_frame_, frame, 0);
+    timing_.transfer += MsSince(t0);
+    if (ret < 0)
       return false;
     src = sw_frame_;
     out.hardware = true;
   }
+  struct CopyTimer {
+    double& acc;
+    Clock::time_point t0 = Clock::now();
+    ~CopyTimer() { acc += MsSince(t0); }
+  } copy_timer{timing_.copy};
   const int w = src->width, h = src->height;
   const int ch = (h + 1) / 2, cw = (w + 1) / 2;
   out.width = w;
@@ -180,14 +195,26 @@ bool StreamDecoder::ToYuv(AVFrame* frame, YuvFrame& out) {
 
 void StreamDecoder::Receive(std::vector<YuvFramePtr>& out) {
   while (true) {
+    const auto t0 = Clock::now();
     int ret = avcodec_receive_frame(ctx_, frame_);
+    timing_.decode += MsSince(t0);
     if (ret < 0)
       return;  // EAGAIN / EOF / error
-    auto f = std::make_shared<YuvFrame>();
+    ++timing_.frames;
     const int64_t pts = frame_->pts != AV_NOPTS_VALUE ? frame_->pts : frame_->best_effort_timestamp;
-    f->timestamp_ms = pts > 0 ? static_cast<uint64_t>(pts) : 0;
-    if (ToYuv(frame_, *f))
+    const uint64_t ts = pts > 0 ? static_cast<uint64_t>(pts) : 0;
+    if (output_interval_ms_ > 0 && have_last_output_ && ts >= last_output_ms_ && ts < last_output_ms_ + output_interval_ms_) {
+      ++timing_.not_output;  // decoded (keeps the reference chain), never shown: skip the GPU -> CPU copy
+      av_frame_unref(frame_);
+      continue;
+    }
+    auto f = std::make_shared<YuvFrame>();
+    f->timestamp_ms = ts;
+    if (ToYuv(frame_, *f)) {
+      have_last_output_ = true;
+      last_output_ms_ = ts;
       out.push_back(std::move(f));
+    }
     av_frame_unref(frame_);
   }
 }
@@ -207,7 +234,9 @@ bool StreamDecoder::Push(const uint8_t* data, size_t size, uint64_t timestamp_ms
   std::memcpy(packet_->data, data, size);
   packet_->pts = static_cast<int64_t>(timestamp_ms);
   packet_->dts = static_cast<int64_t>(timestamp_ms);
+  const auto t_send = Clock::now();
   int ret = avcodec_send_packet(ctx_, packet_);
+  timing_.decode += MsSince(t_send);
   if (ret == AVERROR(EAGAIN)) {  // output full: drain, then retry once
     Receive(out);
     ret = avcodec_send_packet(ctx_, packet_);

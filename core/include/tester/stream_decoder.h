@@ -59,6 +59,21 @@ class StreamDecoder {
   void Drain(std::vector<YuvFramePtr>& out);
 
   bool IsOpen() const { return ctx_ != nullptr; }
+
+  // High-speed playback: every packet is still decoded (the reference chain needs it), but a picture
+  // closer than `ms` (media time) to the previous one returned is not copied out of the decoder.
+  // 0 returns every picture. Skipped pictures are counted in Times().not_output.
+  void SetOutputInterval(uint64_t ms) { output_interval_ms_ = ms; }
+
+  // Time spent per step since construction (ms), for throughput analysis.
+  struct Timing {
+    double decode = 0;    // avcodec_send_packet / receive_frame
+    double transfer = 0;  // HW: GPU surface -> CPU (av_hwframe_transfer_data)
+    double copy = 0;      // into the compact YuvFrame
+    uint64_t frames = 0;
+    uint64_t not_output = 0;  // decoded, not copied out (SetOutputInterval)
+  };
+  const Timing& Times() const { return timing_; }
   bool Hardware() const { return hw_active_; }
   Pnx::Media::VideoCodecType Codec() const { return codec_; }
   const std::string& FallbackReason() const { return fallback_reason_; }
@@ -80,6 +95,10 @@ class StreamDecoder {
   AVFrame* frame_ = nullptr;
   AVFrame* sw_frame_ = nullptr;
   std::string fallback_reason_;
+  Timing timing_;
+  uint64_t output_interval_ms_ = 0;
+  bool have_last_output_ = false;
+  uint64_t last_output_ms_ = 0;
 };
 
 }  // namespace tester
