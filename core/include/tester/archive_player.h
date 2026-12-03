@@ -30,6 +30,7 @@
 #include "tester/stream_decoder.h"
 
 class ReaderObject;
+class BaseBuffer;
 
 namespace tester {
 
@@ -50,14 +51,26 @@ struct PlayerFrame {
 struct PlayerStats {
   uint64_t next_calls = 0;
   uint64_t prev_calls = 0;
-  uint64_t prev_fallbacks = 0;  // GetPrevData returned null too early; Seek + GetStreamGop used instead
   uint64_t frames_decoded = 0;
   double avg_next_ms = 0;    // ArchiveManager::GetNextData
   double avg_prev_ms = 0;    // ArchiveManager::GetPrevData
   double avg_decode_ms = 0;  // per decoded frame
   uint64_t skipped_until_key = 0;  // P-frames read before the first I-frame (not decodable)
-  uint64_t ts_regressions = 0;     // forward playback: frame timestamp went backwards
-  uint64_t gaps = 0;               // forward playback: > 1 s between frames
+
+  // archive_manager findings: results that break its read API contract. They are reported (status,
+  // log, these counters) and never worked around, so the module's bugs stay visible.
+  uint64_t findings = 0;
+  std::string last_finding;
+  uint64_t ts_regressions = 0;    // GetNextData: a frame older than the previous one, or the same frame again (stops)
+  uint64_t prev_regressions = 0;  // GetPrevData: a GOP not older than the frames already played (stops)
+  uint64_t prev_null_early = 0;   // GetPrevData: null although the timeline has older recordings (stops)
+  uint64_t seek_failures = 0;     // Seek(Prev): nothing found inside the recorded range
+  uint64_t gop_without_key = 0;   // GetStreamGop / GetPrevData: a GOP that does not start with its I-frame
+  uint64_t order_errors = 0;      // GetStreamGop / GetPrevData: frames out of order inside a GOP
+  // Information about the recording itself.
+  uint64_t same_timestamps = 0;   // different frames with the same timestamp
+  uint64_t gaps = 0;              // > 1 s between consecutive frames (recording gaps)
+
   size_t reverse_buffered = 0;
   size_t reverse_buffered_mb = 0;
   bool hardware = false;
@@ -66,17 +79,14 @@ struct PlayerStats {
   double avg_codec_ms = 0;     // send / receive
   double avg_transfer_ms = 0;  // HW surface -> CPU
   double avg_copy_ms = 0;      // into the YuvFrame
-  uint64_t next_repeats = 0;  // GetNextData returned nothing newer (repeat / went back, archive_manager); sought past it
   uint64_t frames_not_output = 0;  // decoded at high speed but not copied out (never shown)
   uint64_t meta_packets = 0;
   double avg_meta_parse_ms = 0;  // ONVIF XML -> boxes, per metadata packet
   // Last seek / peek, split by step (ms).
   struct SeekTiming {
-    double seek_gop = 0;     // Seek(Prev) + GetStreamGop for the GOP holding the target
-    double decode = 0;       // decoding that GOP up to the target
-    int decoded = 0;         // frames decoded for it
-    double seek_next = 0;    // Seek(Next) for the forward reader
-    double read_next = 0;    // GetNextData + decode until the frame after the target
+    double seek_gop = 0;  // Seek(Prev) + GetStreamGop(Target): the GOP from its I-frame up to the target
+    double decode = 0;    // decoding that GOP
+    int decoded = 0;      // pictures it gave
     double total = 0;
   } last_seek;
 };
@@ -144,19 +154,32 @@ class ArchivePlayer {
     Pnx::Media::MediaSourceFramePtr data;
   };
 
-  // forward path
-  // prefer_next: Seek(Next), else Seek(Prev); with `fallback` the other direction when that fails.
-  bool SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next, bool fallback = true);
+  // ---- reading: the archive_manager API used as designed (archive_define.h) ----
+  //   forward:  Seek(Prev, t) -> GetStreamGop(Target) = its GOP from the I-frame up to t -> GetNextData...
+  //   backward: Seek(Prev, t) -> GetStreamGop(Target) -> GetPrevData... (one older GOP per call)
+  // Seek(Prev) at time_ms; when nothing is at or before it and `nearest`, Seek(Next) (a timeline
+  // click before the first recording). A Seek(Prev) failure inside the recorded range is a finding.
+  bool SeekAt(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool nearest);
+  // Video packets of a GetStreamGop / GetPrevData result in stream order (checked); its metadata
+  // goes to the overlay when `meta`.
+  std::vector<Packet> TakePackets(const std::shared_ptr<BaseBuffer>& buf, const char* call, bool meta = true);
+  void PushMeta(uint64_t ts, const uint8_t* data, size_t size);
   YuvFramePtr DecodeKeyFrame(uint64_t time_ms);
-  bool FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts);
-  bool PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before);
-  bool ReadForward();  // one GetNextData call; decoded frames go to carry_
-  // reverse path
+  // Positions the forward reader at time_ms and decodes its GOP up to there; `shown` gets that picture.
+  bool PrepareForward(uint64_t time_ms, YuvFramePtr* shown);
+  void FeedForward(const Packet& p, std::vector<YuvFramePtr>& out);
+  bool ReadForward();  // one GetNextData call; decoded frames go to carry_. false: end of data / stopped
+  // Next decoded picture after fwd_anchor_ms_ (reads on as needed). nullptr: end of data or stopped,
+  // or (`interruptible`) a command is waiting (then `waiting` is set).
+  YuvFramePtr NextForwardFrame(bool interruptible, bool& waiting);
   bool PrepareReverse(uint64_t time_ms);
   bool LoadPreviousGop();
+  void BufferReverse(std::vector<YuvFramePtr>& frames);  // newest first into rev_buffer_
 
+  // archive_manager misbehaviour: logged, counted, shown in the status ("stopped: ..." when `stops`).
+  void Finding(const std::string& text, bool stops);
   void Emit(const YuvFramePtr& f, bool immediate, uint64_t generation);
-  void SetStatus(std::string s);
+  void SetStatus(std::string s);  // keeps a finding of the current command visible
   void Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::Media::VideoCodecType codec, bool key, std::vector<YuvFramePtr>& out);
 
   // ---- shared with the UI thread (guarded by mtx_) ----
@@ -186,18 +209,22 @@ class ArchivePlayer {
   unsigned char cseq_ = 0;
   uint64_t play_generation_ = 0;
 
+  bool finding_in_command_ = false;  // a finding was reported while handling the current command
+
   std::shared_ptr<ReaderObject> fwd_reader_;
   bool fwd_ready_ = false;
+  bool fwd_failed_ = false;  // a finding stopped forward reading (until the next PrepareForward)
   bool fwd_have_key_ = false;
   uint64_t last_fed_ms_ = 0;  // newest packet fed to the decoder on the forward path
-  int fwd_repeats_ = 0;  // consecutive GetNextData calls without new video
-  uint64_t fwd_reseek_ms_ = 0;  // current step past the repeated frame (see ReadForward)
+  size_t last_fed_size_ = 0;  // ... its size and a hash of its start, to tell "the same frame again"
+  size_t last_fed_hash_ = 0;  //     from "another frame with the same timestamp"
   bool need_begin_ = true;  // flush the decoder at the next I-frame (start of a new packet run)
   uint64_t fwd_anchor_ms_ = 0;  // last frame handed out on the forward path
   std::deque<YuvFramePtr> carry_;
 
   std::shared_ptr<ReaderObject> rev_reader_;
   bool rev_ready_ = false;
+  bool rev_failed_ = false;  // GetPrevData ended (start of data) or a finding stopped it
   uint64_t rev_anchor_ms_ = 0;  // last frame handed out on the reverse path
   uint64_t rev_lowest_ms_ = 0;  // oldest packet already decoded
   std::deque<YuvFramePtr> rev_buffer_;  // newest first

@@ -73,8 +73,7 @@ ArchiveReaderPanel::Op ArchiveReaderPanel::AtSharedPosition(AppContext& ctx, boo
 void ArchiveReaderPanel::Draw(AppContext& ctx) {
   if (!initialized_) {
     drives_text_ = tester::JoinList(ctx.settings.archive.drives);
-    // 'Auto' can never match an archive file (*_primary / *_secondary), so the reader does not offer it.
-    if (ctx.settings.archive.profile < 1 || ctx.settings.archive.profile > 3)
+    if (ctx.settings.archive.profile < 0 || ctx.settings.archive.profile > 3)
       ctx.settings.archive.profile = 1;  // Primary
     initialized_ = true;
   }
@@ -180,12 +179,14 @@ void ArchiveReaderPanel::DrawConfig(AppContext& ctx, bool busy) {
   ImGui::InputTextWithHint("Channel / session id", "uuid", &a.channel_id);
   ImGui::SameLine();
   ImGui::SetNextItemWidth(110);
-  // MediaProfile values 1..3; 'Auto' is not offered because it never matches an archive file.
-  const char* profiles[] = {"Primary", "Secondary", "Tertiary"};
-  int prof = std::clamp(a.profile, 1, 3) - 1;
-  if (ImGui::Combo("Profile##reader", &prof, profiles, 3))
-    a.profile = prof + 1;
-  ui::HelpMarker("Selects which recording files are read: *_primary.dat or *_secondary.dat.");
+  // MediaProfile values 0..3. 'Auto' stays selectable: the archive_manager reader does not resolve it to
+  // a recording profile (it looks for *_auto.dat), and the tester must show that, not hide it.
+  const char* profiles[] = {"Auto", "Primary", "Secondary", "Tertiary"};
+  int prof = std::clamp(a.profile, 0, 3);
+  if (ImGui::Combo("Profile##reader", &prof, profiles, 4))
+    a.profile = prof;
+  ui::HelpMarker("Selects which recording files are read: *_primary.dat, *_secondary.dat or *_tertiary.dat.\n"
+                 "Auto: the reader searches for *_auto.dat, which the recorder never writes (archive_manager does not resolve Auto).");
 }
 
 void ArchiveReaderPanel::DrawOperations(AppContext& ctx, bool busy) {

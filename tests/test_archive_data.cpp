@@ -147,8 +147,12 @@ TEST(ArchiveReaderData, SeekPrevStartsAtOrBeforeRequestedTime) {
       break;
     }
   ASSERT_NE(first_video, nullptr);
-  // archive_define.h: kArchiveReadPrev = GOP containing the I-frame before the request time.
-  EXPECT_TRUE(first_video->IsKeyFrame());
+  // Open design question (fails on purpose until it is decided):
+  // archive_define.h describes kArchiveReadPrev as "forward gov containing an iframe from a previous
+  // time", read here as: GetNextData after Seek(Prev) starts with that I-frame. The implementation
+  // positions at the frame at / before the request time instead, and GetStreamGop(Target) returns
+  // "the iframe ~ timestamp section" (kArchiveChunkReadTarget) for decoding.
+  EXPECT_TRUE(first_video->IsKeyFrame()) << "first video after Seek(Prev) is a P-frame (see the comment)";
   EXPECT_LE(first_video->timestamp_ms, env.time_ms);
 }
 

@@ -24,9 +24,6 @@ namespace {
 using Clock = std::chrono::steady_clock;
 constexpr size_t kForwardQueue = 8;          // decoded frames waiting for the UI (forward)
 constexpr size_t kReverseQueue = 16;         // reverse: larger, GOP decodes come in bursts
-constexpr int kMaxReadsToTarget = 3000;      // GetNextData calls allowed while seeking to a frame
-constexpr int kRepeatsBeforeReseek = 3;      // GetNextData calls returning nothing new before seeking past
-constexpr uint64_t kMaxReseekMs = 24ull * 3600 * 1000;  // give up (end of data) beyond this
 constexpr size_t kReversePrefetchBelow = 6;  // load the previous GOP when fewer frames remain
 constexpr size_t kMaxReverseBytes = size_t(1536) << 20;
 
@@ -217,6 +214,8 @@ std::string ArchivePlayer::Status() const {
 
 void ArchivePlayer::SetStatus(std::string s) {
   std::lock_guard<std::mutex> lock(mtx_);
+  if (finding_in_command_ && !stats_.last_finding.empty())
+    s += " | " + stats_.last_finding + " (archive_manager)";
   status_ = std::move(s);
 }
 
@@ -308,21 +307,117 @@ void ArchivePlayer::Decode(const uint8_t* data, size_t size, uint64_t ts, Pnx::M
   }
 }
 
-bool ArchivePlayer::SeekReader(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool prefer_next, bool fallback) {
-  ArchiveManager* am = AcquireArchiveManagerFor(cfg_);
-  const ArchiveReadType first = prefer_next ? kArchiveReadNext : kArchiveReadPrev;
-  const ArchiveReadType second = prefer_next ? kArchiveReadPrev : kArchiveReadNext;
-  reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
-  if (am->Seek(cfg_.channel_id, ToPnx(time_ms), first, reader))
-    return true;
-  if (!fallback)
-    return false;
-  reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
-  return am->Seek(cfg_.channel_id, ToPnx(time_ms), second, reader);
+// ---------------------------------------------------------------- reading
+//
+// The archive_manager read API is used the way it is designed (archive_define.h):
+//   forward:  Seek(Prev, t) -> GetStreamGop(Target) = the GOP from its I-frame up to t -> GetNextData ...
+//   backward: Seek(Prev, t) -> GetStreamGop(Target) -> GetPrevData ... (one older GOP per call)
+// Results that break that contract (frames repeated or out of order, GetPrevData ending although
+// older recordings exist, a Seek failing inside the recorded range, a GOP not starting with its
+// I-frame) are findings: logged, counted and shown in the status. They are never worked around,
+// so the module's bugs stay visible.
+
+namespace {
+size_t PacketHash(const Pnx::Media::MediaSourceFrame& f) {
+  const size_t n = std::min<size_t>(f.dataSize(), 512);
+  return std::hash<std::string_view>{}(std::string_view(reinterpret_cast<const char*>(f.data()), n));
+}
+}  // namespace
+
+void ArchivePlayer::Finding(const std::string& text, bool stops) {
+  BLAZE_LOG_WARN("[Player] archive_manager: {}", text);
+  std::lock_guard<std::mutex> lock(mtx_);
+  ++stats_.findings;
+  stats_.last_finding = text;
+  status_ = std::string(stops ? "stopped: " : "") + text + " (archive_manager)";
+  finding_in_command_ = true;
 }
 
-// The whole GOP holding `time_ms`, from its I-frame (ArchiveManager positions a Seek at the
-// requested frame, i.e. inside the GOP, so GetNextData alone never returns that I-frame).
+void ArchivePlayer::PushMeta(uint64_t ts, const uint8_t* data, size_t size) {
+  std::string_view text(reinterpret_cast<const char*>(data), size);
+  MetaFrame mf;
+  mf.timestamp_ms = ts;
+  const auto t_parse = Clock::now();
+  mf.boxes = ParseOnvifBoxes(text, &mf.source);
+  const double parse_ms = MsSince(t_parse);
+  std::lock_guard<std::mutex> lock(mtx_);
+  ++stats_.meta_packets;
+  Average(stats_.avg_meta_parse_ms, stats_.meta_packets, parse_ms);
+  meta_out_.push_back(std::move(mf));
+  while (meta_out_.size() > 4000)
+    meta_out_.pop_front();
+}
+
+bool ArchivePlayer::SeekAt(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, bool nearest) {
+  ArchiveManager* am = AcquireArchiveManagerFor(cfg_);
+  reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
+  if (am->Seek(cfg_.channel_id, ToPnx(time_ms), kArchiveReadPrev, reader))
+    return true;
+  TimelineRange tl;
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    tl = timeline_;
+  }
+  if (tl.valid && time_ms >= tl.begin_ms) {
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      ++stats_.seek_failures;
+    }
+    Finding("Seek(Prev) found nothing at " + FormatLocal(time_ms) + " although recordings start at " + FormatLocal(tl.begin_ms), false);
+  }
+  if (!nearest) {
+    reader.reset();
+    return false;
+  }
+  // Nothing at or before time_ms (before the first recording): the nearest recording is the next one.
+  reader = std::make_shared<ReaderObject>(MediaProfile(cfg_.profile));
+  if (am->Seek(cfg_.channel_id, ToPnx(time_ms), kArchiveReadNext, reader))
+    return true;
+  reader.reset();
+  return false;
+}
+
+std::vector<ArchivePlayer::Packet> ArchivePlayer::TakePackets(const std::shared_ptr<BaseBuffer>& buf, const char* call, bool meta) {
+  std::vector<Packet> pkts;
+  std::vector<std::shared_ptr<StreamBuffer>> list;
+  if (auto chunk = std::dynamic_pointer_cast<ArchiveChunkBuffer>(buf)) {
+    for (auto b = chunk->PopQueue(); b != nullptr; b = chunk->PopQueue())
+      list.push_back(b);
+  } else if (auto sb = std::dynamic_pointer_cast<StreamBuffer>(buf)) {
+    list.push_back(sb);
+  }
+  for (const auto& b : list) {
+    if (!b || !b->buffer)
+      continue;
+    if (b->archive_type == kArchiveTypeMeta) {
+      if (meta)
+        PushMeta(b->timestamp_msec, b->buffer->data(), b->buffer->dataSize());
+      continue;
+    }
+    auto vd = std::dynamic_pointer_cast<VideoData>(b);
+    if (!vd)
+      continue;
+    if (!pkts.empty() && b->timestamp_msec <= pkts.back().ts) {
+      {
+        std::lock_guard<std::mutex> lock(mtx_);
+        ++stats_.order_errors;
+      }
+      Finding(std::string(call) + " returned frames out of order (" + FormatLocal(b->timestamp_msec) + " after " + FormatLocal(pkts.back().ts) + ")",
+              false);
+    }
+    pkts.push_back({b->timestamp_msec, vd->archive_header.frameType == Pnx::Media::VideoFrameType::I_FRAME, vd->archive_header.codecType, vd->buffer});
+  }
+  if (!pkts.empty() && !pkts.front().key) {
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      ++stats_.gop_without_key;
+    }
+    Finding(std::string(call) + " returned a GOP that starts with a P-frame (" + FormatLocal(pkts.front().ts) + ")", false);
+  }
+  return pkts;
+}
+
+// Scrubbing: the I-frame of the GOP holding time_ms.
 YuvFramePtr ArchivePlayer::DecodeKeyFrame(uint64_t time_ms) {
   PlayerStats::SeekTiming tm;
   const auto t_start = Clock::now();
@@ -333,15 +428,14 @@ YuvFramePtr ArchivePlayer::DecodeKeyFrame(uint64_t time_ms) {
   };
   std::vector<Packet> gop;
   std::shared_ptr<ReaderObject> side;
-  const bool have_gop = FetchGop(side, time_ms, gop);
+  if (SeekAt(side, time_ms, true))
+    gop = TakePackets(AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadFull, side), "GetStreamGop", false);
   tm.seek_gop = MsSince(t_start);
-  if (!have_gop) {
+  auto key = std::find_if(gop.begin(), gop.end(), [](const Packet& p) { return p.key; });
+  if (key == gop.end()) {
     record();
     return nullptr;
   }
-  auto key = std::find_if(gop.begin(), gop.end(), [](const Packet& p) { return p.key; });
-  if (key == gop.end())
-    return nullptr;
   std::vector<YuvFramePtr> frames;
   need_begin_ = true;
   const auto t0 = Clock::now();
@@ -355,24 +449,80 @@ YuvFramePtr ArchivePlayer::DecodeKeyFrame(uint64_t time_ms) {
   return frames.empty() ? nullptr : frames.back();
 }
 
-bool ArchivePlayer::FetchGop(std::shared_ptr<ReaderObject>& reader, uint64_t time_ms, std::vector<Packet>& pkts) {
-  pkts.clear();
-  if (!SeekReader(reader, time_ms, false))
-    return false;
-  auto gop = AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadFull, reader);
-  if (!gop)
-    return false;
-  for (auto b = gop->PopQueue(); b != nullptr; b = gop->PopQueue()) {
-    auto vd = std::dynamic_pointer_cast<VideoData>(b);
-    if (!vd || !vd->buffer)
-      continue;
-    pkts.push_back({b->timestamp_msec, vd->archive_header.frameType == Pnx::Media::VideoFrameType::I_FRAME, vd->archive_header.codecType, vd->buffer});
+void ArchivePlayer::FeedForward(const Packet& p, std::vector<YuvFramePtr>& out) {
+  if (!fwd_have_key_ && !p.key) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ++stats_.skipped_until_key;  // cannot be decoded without its I-frame
+    return;
   }
-  std::sort(pkts.begin(), pkts.end(), [](const Packet& a, const Packet& b) { return a.ts < b.ts; });
-  return !pkts.empty();
+  fwd_have_key_ = true;
+  last_fed_ms_ = p.ts;
+  last_fed_size_ = p.data->dataSize();
+  last_fed_hash_ = PacketHash(*p.data);
+  Decode(p.data->data(), p.data->dataSize(), p.ts, p.codec, p.key, out);
+}
+
+bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* shown) {
+  fwd_ready_ = false;
+  fwd_failed_ = false;
+  fwd_have_key_ = false;
+  need_begin_ = true;  // new run of packets: flush the decoder at the first I-frame
+  last_fed_ms_ = 0;
+  last_fed_size_ = last_fed_hash_ = 0;
+  carry_.clear();
+
+  PlayerStats::SeekTiming tm;
+  const auto t_start = Clock::now();
+  // The reader is positioned at the frame at (or just before) time_ms. GetStreamGop(Target) returns its
+  // GOP from the I-frame up to that frame, and GetNextData continues after it on the same reader.
+  std::vector<Packet> gop;
+  if (SeekAt(fwd_reader_, time_ms, true))
+    gop = TakePackets(AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadTarget, fwd_reader_), "GetStreamGop");
+  tm.seek_gop = MsSince(t_start);
+  if (gop.empty()) {
+    fwd_reader_.reset();
+    tm.total = MsSince(t_start);
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      stats_.last_seek = tm;
+    }
+    SetStatus("no recording near " + FormatLocal(time_ms));
+    return false;
+  }
+  const auto t0 = Clock::now();
+  std::vector<YuvFramePtr> frames;
+  for (const auto& p : gop)
+    FeedForward(p, frames);
+  tm.decode = MsSince(t0);
+  tm.decoded = static_cast<int>(frames.size());
+  YuvFramePtr last = frames.empty() ? nullptr : frames.back();
+  bool drained = false;
+  if (shown && !last) {
+    // A decoder that holds pictures back returns them now; it restarts at the next I-frame then.
+    decoder_.Drain(frames);
+    if (!frames.empty())
+      last = frames.back();
+    need_begin_ = true;
+    fwd_have_key_ = false;
+    drained = true;
+  }
+  if (shown)
+    *shown = last;
+  tm.total = MsSince(t_start);
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    stats_.last_seek = tm;
+  }
+  // Pictures up to here are on screen: the target frame (the last packet of the GOP). A frame-threaded
+  // decoder (playback) returns them late, so its newest output so far is no anchor.
+  fwd_anchor_ms_ = shown && last ? last->timestamp_ms : gop.back().ts;
+  fwd_ready_ = !drained && fwd_have_key_;
+  return shown ? last != nullptr : fwd_ready_;
 }
 
 bool ArchivePlayer::ReadForward() {
+  if (fwd_failed_ || !fwd_reader_)
+    return false;
   ArchiveManager* am = AcquireArchiveManagerFor(cfg_);
   const auto t0 = Clock::now();
   std::shared_ptr<PnxMediaDataGroup> group = am->GetNextData(fwd_reader_, cseq_++, kArchiveTypeNone);
@@ -382,186 +532,104 @@ bool ArchivePlayer::ReadForward() {
     Average(stats_.avg_next_ms, stats_.next_calls, MsSince(t0));
   }
   if (!group)
-    return false;
+    return false;  // end of data
   std::vector<YuvFramePtr> frames;
-  bool jumped_back = false;
-  bool progressed = false;  // video newer than anything fed so far (fed, or waiting for its I-frame)
   while (group->GetNumber() > 0) {
     std::shared_ptr<PnxMediaData> d = group->PopFront();
     if (!d || !d->data)
       continue;
     const uint64_t ts = d->time_info.ToMilliSeconds();
     if (d->type == Pnx::Media::MediaType::MetaData) {
-      std::string_view text(reinterpret_cast<const char*>(d->data->data()), d->data->dataSize());
-      MetaFrame mf;
-      mf.timestamp_ms = ts;
-      const auto t_parse = Clock::now();
-      mf.boxes = ParseOnvifBoxes(text, &mf.source);
-      const double parse_ms = MsSince(t_parse);
-      std::lock_guard<std::mutex> lock(mtx_);
-      ++stats_.meta_packets;
-      Average(stats_.avg_meta_parse_ms, stats_.meta_packets, parse_ms);
-      meta_out_.push_back(std::move(mf));
-      while (meta_out_.size() > 4000)
-        meta_out_.pop_front();
+      PushMeta(ts, d->data->data(), d->data->dataSize());
       continue;
     }
     auto v = std::dynamic_pointer_cast<Pnx::Media::VideoSourceFrame>(d->data);
     if (d->type != Pnx::Media::MediaType::Video || !v)
       continue;
-    // Forward playback never goes back: older data is never fed (also after the decoder was drained).
+    // GetNextData must deliver every frame once, in order.
     if (last_fed_ms_ && ts <= last_fed_ms_) {
-      if (last_fed_ms_ - ts > 1000)
-        jumped_back = true;  // the reader went backwards (archive_manager)
-      continue;              // otherwise: already decoded (overlap with the GOP fetched for the seek)
-    }
-    progressed = true;
-    const bool key = v->frameType == Pnx::Media::VideoFrameType::I_FRAME;
-    if (!fwd_have_key_ && !key) {
+      const bool again = ts == last_fed_ms_ && v->dataSize() == last_fed_size_ && PacketHash(*v) == last_fed_hash_;
+      if (ts < last_fed_ms_ || again) {
+        {
+          std::lock_guard<std::mutex> lock(mtx_);
+          ++stats_.ts_regressions;
+        }
+        Finding(again ? "GetNextData returned the frame at " + FormatLocal(ts) + " again"
+                      : "GetNextData went back to " + FormatLocal(ts) + " after " + FormatLocal(last_fed_ms_),
+                true);
+        fwd_failed_ = true;
+        break;
+      }
       std::lock_guard<std::mutex> lock(mtx_);
-      ++stats_.skipped_until_key;  // cannot be decoded without its I-frame
-      continue;
+      ++stats_.same_timestamps;  // another frame with the same timestamp: decoded as it comes
     }
-    fwd_have_key_ = true;
-    last_fed_ms_ = ts;
-    Decode(v->data(), v->dataSize(), ts, v->codecType, key, frames);
+    FeedForward({ts, v->frameType == Pnx::Media::VideoFrameType::I_FRAME, v->codecType, d->data}, frames);
   }
   for (auto& f : frames)
     carry_.push_back(std::move(f));
-  // archive_manager stalls forward reading in two ways (see the reader tests):
-  //  - after Seek(Next) at the last frame before a recording gap, GetNextData returns that frame again
-  //    and again, and so does a Seek(Next) shortly after it (still inside that file's range);
-  //  - GetNextData (or a Seek that fell back to Prev) jumps back in time.
-  // Either way nothing newer arrives. A Seek(Next) inside the gap lands on the next recording, so seek
-  // again further and further past the last frame (1 ms, 1 s, 2 s, 4 s, ...): the first seek that gets
-  // out lands at the next recording's start, so no data is skipped.
-  if (jumped_back) {
-    std::lock_guard<std::mutex> lock(mtx_);
-    ++stats_.ts_regressions;
-  }
-  if (progressed || !last_fed_ms_) {
-    fwd_repeats_ = 0;
-    fwd_reseek_ms_ = 0;
-  } else if (++fwd_repeats_ >= kRepeatsBeforeReseek || jumped_back) {
-    fwd_repeats_ = 0;
-    {
-      std::lock_guard<std::mutex> lock(mtx_);
-      ++stats_.next_repeats;
-    }
-    // Seek(Next) only: a fallback to Seek(Prev) would go back again. A failed Seek(Next) moves further.
-    while (true) {
-      fwd_reseek_ms_ = fwd_reseek_ms_ == 0 ? 1 : fwd_reseek_ms_ == 1 ? 1000 : fwd_reseek_ms_ * 2;
-      if (fwd_reseek_ms_ > kMaxReseekMs)
-        return false;  // nothing after it: end of data
-      const bool ok = SeekReader(fwd_reader_, last_fed_ms_ + fwd_reseek_ms_, true, false);
-      BLAZE_LOG_WARN("[Player] GetNextData {} after {} (archive_manager); Seek(Next) +{} ms {}", jumped_back ? "went back" : "repeats",
-                     last_fed_ms_, fwd_reseek_ms_, ok ? "ok" : "failed");
-      if (ok)
-        break;
-    }
-  }
-  return true;
+  return !fwd_failed_;
 }
 
-bool ArchivePlayer::PrepareForward(uint64_t time_ms, YuvFramePtr* at_or_before) {
-  fwd_ready_ = false;
-  fwd_have_key_ = false;
-  need_begin_ = true;  // new run of packets: flush the decoder at the first I-frame
-  last_fed_ms_ = 0;
-  fwd_repeats_ = 0;
-  fwd_reseek_ms_ = 0;
-  carry_.clear();
-
-  PlayerStats::SeekTiming tm;
-  const auto t_start = Clock::now();
-  // 1) Decode the GOP holding time_ms up to that time -> exact frame, decoder primed.
-  YuvFramePtr last_le;
-  std::vector<Packet> gop;
-  std::shared_ptr<ReaderObject> side;
-  auto t0 = Clock::now();
-  const bool have_gop = FetchGop(side, time_ms, gop);
-  tm.seek_gop = MsSince(t0);
-  t0 = Clock::now();
-  if (have_gop) {
-    std::vector<YuvFramePtr> frames;
-    for (const auto& p : gop) {
-      if (p.ts > time_ms)
-        break;
-      if (!fwd_have_key_ && !p.key)
-        continue;
-      fwd_have_key_ = true;
-      last_fed_ms_ = p.ts;
-      Decode(p.data->data(), p.data->dataSize(), p.ts, p.codec, p.key, frames);
-    }
-    for (auto& f : frames)
-      if (f->timestamp_ms <= time_ms)
-        last_le = f;
-    tm.decoded = static_cast<int>(frames.size());
-  }
-  tm.decode = MsSince(t0);
-  t0 = Clock::now();
-
-  // 2) Continue with GetNextData from a reader positioned by Seek(Next) (Seek(Prev) followed by
-  //    GetNextData returns older data once the current GOP ends - see the reader tests).
-  if (!SeekReader(fwd_reader_, time_ms, true)) {
-    if (!last_le) {
-      SetStatus("no recording near " + FormatLocal(time_ms));
-      return false;
-    }
-    fwd_reader_.reset();
-  }
-  tm.seek_next = MsSince(t0);
-  t0 = Clock::now();
-  for (int i = 0; fwd_reader_ && i < kMaxReadsToTarget; ++i) {
-    {
-      std::lock_guard<std::mutex> lock(mtx_);
-      if (quit_)
-        break;
-    }
-    if (!ReadForward())
-      break;  // end of data
-    while (!carry_.empty() && carry_.front()->timestamp_ms <= time_ms) {
-      last_le = carry_.front();
+YuvFramePtr ArchivePlayer::NextForwardFrame(bool interruptible, bool& waiting) {
+  waiting = false;
+  auto take = [&]() -> YuvFramePtr {
+    // Pictures at or before the anchor are on screen already (the GOP decoded again to start).
+    while (!carry_.empty() && carry_.front()->timestamp_ms <= fwd_anchor_ms_)
       carry_.pop_front();
+    if (carry_.empty())
+      return nullptr;
+    YuvFramePtr f = carry_.front();
+    carry_.pop_front();
+    return f;
+  };
+  while (true) {
+    if (YuvFramePtr f = take())
+      return f;
+    if (interruptible) {
+      std::lock_guard<std::mutex> lock(mtx_);
+      if (quit_ || !cmds_.empty()) {
+        waiting = true;
+        return nullptr;
+      }
     }
-    if (!carry_.empty())
-      break;
-  }
-  if (carry_.empty() && fwd_have_key_) {
-    // Reading stopped (end of data) while a frame-threaded decoder still holds pictures.
-    std::vector<YuvFramePtr> rest;
-    decoder_.Drain(rest);
-    need_begin_ = true;
-    fwd_have_key_ = false;  // the decoder was flushed: continue from the next I-frame
-    for (auto& f : rest) {
-      if (f->timestamp_ms <= time_ms)
-        last_le = f;
-      else
+    if (!ReadForward()) {
+      // End of data or stopped: a frame-threaded decoder still holds the last pictures.
+      std::vector<YuvFramePtr> rest;
+      decoder_.Drain(rest);
+      need_begin_ = true;
+      fwd_have_key_ = false;
+      fwd_ready_ = false;
+      for (auto& f : rest)
         carry_.push_back(std::move(f));
+      return take();
     }
   }
-  tm.read_next = MsSince(t0);
-  tm.total = MsSince(t_start);
-  {
-    std::lock_guard<std::mutex> lock(mtx_);
-    stats_.last_seek = tm;
+}
+
+void ArchivePlayer::BufferReverse(std::vector<YuvFramePtr>& frames) {
+  std::sort(frames.begin(), frames.end(), [](const auto& a, const auto& b) { return a->timestamp_ms > b->timestamp_ms; });
+  for (auto& f : frames) {
+    rev_bytes_ += f->Bytes();
+    rev_buffer_.push_back(std::move(f));
   }
-  if (at_or_before)
-    *at_or_before = last_le;
-  fwd_ready_ = fwd_reader_ && (last_le != nullptr || !carry_.empty());
-  fwd_anchor_ms_ = last_le ? last_le->timestamp_ms : time_ms;
-  return last_le != nullptr || !carry_.empty();
+  std::lock_guard<std::mutex> lock(mtx_);
+  stats_.reverse_buffered = rev_buffer_.size();
+  stats_.reverse_buffered_mb = rev_bytes_ >> 20;
 }
 
 bool ArchivePlayer::PrepareReverse(uint64_t time_ms) {
   rev_ready_ = false;
+  rev_failed_ = false;
   rev_buffer_.clear();
   rev_bytes_ = 0;
-  // Frames of the current GOP before `time_ms` (the frame at time_ms is already on screen);
-  // rev_reader_ is then used for GetPrevData.
+  // The frames of the current GOP before time_ms (the frame at time_ms is on screen); GetPrevData on
+  // the same reader then returns the older GOPs.
   std::vector<Packet> gop;
-  if (!FetchGop(rev_reader_, time_ms, gop)) {
-    SetStatus("no recording near " + FormatLocal(time_ms));
+  if (SeekAt(rev_reader_, time_ms, false))
+    gop = TakePackets(AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadTarget, rev_reader_), "GetStreamGop");
+  if (gop.empty()) {
+    rev_reader_.reset();
+    SetStatus("no recording at or before " + FormatLocal(time_ms));
     return false;
   }
   std::vector<YuvFramePtr> frames;
@@ -577,11 +645,7 @@ bool ArchivePlayer::PrepareReverse(uint64_t time_ms) {
   }
   decoder_.Drain(frames);
   fwd_ready_ = false;  // the decoder no longer continues the forward stream
-  std::sort(frames.begin(), frames.end(), [](const auto& a, const auto& b) { return a->timestamp_ms > b->timestamp_ms; });
-  for (auto& f : frames) {
-    rev_bytes_ += f->Bytes();
-    rev_buffer_.push_back(std::move(f));
-  }
+  BufferReverse(frames);
   rev_lowest_ms_ = gop.front().ts;
   rev_anchor_ms_ = time_ms;
   rev_ready_ = true;
@@ -591,53 +655,50 @@ bool ArchivePlayer::PrepareReverse(uint64_t time_ms) {
 bool ArchivePlayer::LoadPreviousGop() {
   if (rev_bytes_ > kMaxReverseBytes)
     return !rev_buffer_.empty();
+  if (rev_failed_ || !rev_reader_)
+    return false;
   ArchiveManager* am = AcquireArchiveManagerFor(cfg_);
-  std::vector<Packet> pkts;
-  // GetPrevData returns a whole GOP; skip anything not older than what is already decoded
-  // (a call may return the GOP we started in).
-  for (int attempt = 0; attempt < 4 && pkts.empty(); ++attempt) {
-    const auto t0 = Clock::now();
-    std::shared_ptr<BaseBuffer> buf = am->GetPrevData(rev_reader_, kArchiveTypeFrameVideo);
+  const auto t0 = Clock::now();
+  std::shared_ptr<BaseBuffer> buf = am->GetPrevData(rev_reader_, kArchiveTypeFrameVideo);
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ++stats_.prev_calls;
+    Average(stats_.avg_prev_ms, stats_.prev_calls, MsSince(t0));
+  }
+  if (!buf) {
+    rev_failed_ = true;
+    TimelineRange tl;
     {
       std::lock_guard<std::mutex> lock(mtx_);
-      ++stats_.prev_calls;
-      Average(stats_.avg_prev_ms, stats_.prev_calls, MsSince(t0));
+      tl = timeline_;
     }
-    if (!buf)
-      break;  // null: start of data, or the GetPrevData stop described below
-    std::vector<std::shared_ptr<StreamBuffer>> list;
-    if (auto chunk = std::dynamic_pointer_cast<ArchiveChunkBuffer>(buf)) {
-      for (auto b = chunk->PopQueue(); b != nullptr; b = chunk->PopQueue())
-        list.push_back(b);
-    } else if (auto sb = std::dynamic_pointer_cast<StreamBuffer>(buf)) {
-      list.push_back(sb);
-    }
-    for (const auto& sb : list) {
-      auto vd = std::dynamic_pointer_cast<VideoData>(sb);
-      if (!vd || !vd->buffer || sb->timestamp_msec >= rev_lowest_ms_)
-        continue;
-      pkts.push_back({sb->timestamp_msec, vd->archive_header.frameType == Pnx::Media::VideoFrameType::I_FRAME, vd->archive_header.codecType,
-                      vd->buffer});
-    }
-  }
-  if (pkts.empty() && rev_lowest_ms_ > 1) {
-    // GetPrevData returned null although older data exists (it stops after one GOP when the walk
-    // started at a GOP boundary - see the reader tests). Fall back to Seek + GetStreamGop just
-    // before the oldest frame already decoded.
-    std::vector<Packet> gop;
-    if (FetchGop(rev_reader_, rev_lowest_ms_ - 1, gop)) {
-      for (auto& p : gop)
-        if (p.ts < rev_lowest_ms_)
-          pkts.push_back(std::move(p));
-      if (!pkts.empty()) {
+    if (tl.valid && rev_lowest_ms_ > tl.begin_ms) {
+      {
         std::lock_guard<std::mutex> lock(mtx_);
-        ++stats_.prev_fallbacks;
+        ++stats_.prev_null_early;
       }
+      Finding("GetPrevData returned null before " + FormatLocal(rev_lowest_ms_) + " although recordings start at " + FormatLocal(tl.begin_ms), true);
     }
-  }
-  if (pkts.empty())
     return false;  // start of data
-  std::sort(pkts.begin(), pkts.end(), [](const Packet& a, const Packet& b) { return a.ts < b.ts; });
+  }
+  std::vector<Packet> pkts = TakePackets(buf, "GetPrevData");
+  if (pkts.empty() || pkts.back().ts >= rev_lowest_ms_) {
+    // Every call must return a GOP older than the frames already played.
+    rev_failed_ = true;
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      ++stats_.prev_regressions;
+    }
+    Finding(pkts.empty() ? std::string("GetPrevData returned no video")
+                         : "GetPrevData returned " + FormatLocal(pkts.front().ts) + " ~ " + FormatLocal(pkts.back().ts) + ", not older than " +
+                               FormatLocal(rev_lowest_ms_),
+            true);
+    return false;
+  }
+  if (rev_lowest_ms_ - pkts.back().ts > 1000) {
+    std::lock_guard<std::mutex> lock(mtx_);
+    ++stats_.gaps;
+  }
   rev_lowest_ms_ = pkts.front().ts;
   // Decode the whole GOP in one pass, then hand the pictures out newest first.
   std::vector<YuvFramePtr> frames;
@@ -651,14 +712,7 @@ bool ArchivePlayer::LoadPreviousGop() {
   }
   decoder_.Drain(frames);
   fwd_ready_ = false;
-  std::sort(frames.begin(), frames.end(), [](const auto& a, const auto& b) { return a->timestamp_ms > b->timestamp_ms; });
-  for (auto& f : frames) {
-    rev_bytes_ += f->Bytes();
-    rev_buffer_.push_back(std::move(f));
-  }
-  std::lock_guard<std::mutex> lock(mtx_);
-  stats_.reverse_buffered = rev_buffer_.size();
-  stats_.reverse_buffered_mb = rev_bytes_ >> 20;
+  BufferReverse(frames);
   return true;
 }
 
@@ -671,43 +725,25 @@ bool ArchivePlayer::Produce() {
     reverse = state_ == PlayState::Reverse;
   }
   UpdateOutputInterval();
-  auto interrupted = [&] {  // a command (pause, peek, ...) or shutdown is waiting
-    std::lock_guard<std::mutex> lock(mtx_);
-    return quit_ || !cmds_.empty();
-  };
   if (!reverse) {
-    while (carry_.empty()) {
-      if (interrupted())
-        return true;
-      if (!ReadForward()) {
-        // End of data: a frame-threaded decoder still holds the last pictures.
-        std::vector<YuvFramePtr> rest;
-        decoder_.Drain(rest);
-        need_begin_ = true;
-        fwd_ready_ = false;
-        for (auto& f : rest)
-          carry_.push_back(std::move(f));
-        if (carry_.empty())
-          return false;
-        break;
-      }
-    }
-    YuvFramePtr f = carry_.front();
-    carry_.pop_front();
-    {
+    bool waiting = false;
+    YuvFramePtr f = NextForwardFrame(true, waiting);
+    if (!f)
+      return waiting;  // a command is waiting: keep the state; otherwise end of data / stopped
+    if (fwd_anchor_ms_ && f->timestamp_ms - fwd_anchor_ms_ > 1000) {
       std::lock_guard<std::mutex> lock(mtx_);
-      if (f->timestamp_ms < fwd_anchor_ms_)
-        ++stats_.ts_regressions;
-      else if (fwd_anchor_ms_ && f->timestamp_ms - fwd_anchor_ms_ > 1000)
-        ++stats_.gaps;
+      ++stats_.gaps;
     }
     fwd_anchor_ms_ = f->timestamp_ms;
     Emit(f, false, play_generation_);
     return true;
   }
   while (rev_buffer_.empty()) {
-    if (interrupted())
-      return true;
+    {
+      std::lock_guard<std::mutex> lock(mtx_);
+      if (quit_ || !cmds_.empty())
+        return true;
+    }
     if (!LoadPreviousGop())
       return false;
   }
@@ -725,6 +761,10 @@ bool ArchivePlayer::Produce() {
 }
 
 void ArchivePlayer::Execute(const Cmd& c) {
+  {
+    std::lock_guard<std::mutex> lock(mtx_);
+    finding_in_command_ = false;
+  }
   decoder_.SetOutputInterval(0);  // exact pictures for peek / step / play preparation
   // Software decoding: frame threads (all cores) while playing; peek / step need each picture right
   // after its packet (low delay). Takes effect when the decoder restarts at the next I-frame.
@@ -747,6 +787,7 @@ void ArchivePlayer::Execute(const Cmd& c) {
       fwd_reader_.reset();
       rev_reader_.reset();
       fwd_ready_ = rev_ready_ = false;
+      fwd_failed_ = rev_failed_ = false;
       carry_.clear();
       rev_buffer_.clear();
       rev_bytes_ = 0;
@@ -781,9 +822,10 @@ void ArchivePlayer::Execute(const Cmd& c) {
         // End of the recording: last GOP before "now" (more precise than the newest file's start).
         uint64_t end = last_start;
         std::shared_ptr<ReaderObject> probe;
-        if (SeekReader(probe, NowEpochMs(), false)) {
-          if (auto gop = AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadFull, probe))
-            end = std::max(end, static_cast<uint64_t>(gop->GetChunkEndTime()));
+        if (SeekAt(probe, NowEpochMs(), false)) {
+          auto gop = TakePackets(AcquireArchiveManagerFor(cfg_)->GetStreamGop(kArchiveChunkReadFull, probe), "GetStreamGop", false);
+          if (!gop.empty())
+            end = std::max(end, gop.back().ts);
         }
         r.valid = true;
         r.begin_ms = begin;
@@ -813,10 +855,6 @@ void ArchivePlayer::Execute(const Cmd& c) {
       }
       YuvFramePtr f;
       PrepareForward(c.time_ms, &f);
-      if (!f && !carry_.empty()) {  // requested time before the first frame: show the first one
-        f = carry_.front();
-        carry_.pop_front();
-      }
       if (f) {
         fwd_anchor_ms_ = f->timestamp_ms;
         Emit(f, true, c.generation);
@@ -835,12 +873,14 @@ void ArchivePlayer::Execute(const Cmd& c) {
           PrepareForward(anchor, nullptr);  // frames up to `anchor` were already shown
         rev_ready_ = false;
         set_state(fwd_ready_ ? PlayState::Playing : PlayState::Ended);
-        SetStatus("playing");
+        if (fwd_ready_)
+          SetStatus("playing");
       } else {
         if (!rev_ready_ || rev_anchor_ms_ != anchor)
           PrepareReverse(anchor);
         set_state(rev_ready_ ? PlayState::Reverse : PlayState::Ended);
-        SetStatus("playing backwards");
+        if (rev_ready_)
+          SetStatus("playing backwards");
       }
       return;
     }
@@ -855,15 +895,11 @@ void ArchivePlayer::Execute(const Cmd& c) {
       if (c.forward) {
         if (!fwd_ready_ || fwd_anchor_ms_ != anchor)
           PrepareForward(anchor, nullptr);
-        while (fwd_ready_ && carry_.empty()) {
-          if (!ReadForward())
-            break;
-        }
-        if (!carry_.empty()) {
-          f = carry_.front();
-          carry_.pop_front();
+        bool waiting = false;
+        if (fwd_ready_ || !carry_.empty())
+          f = NextForwardFrame(false, waiting);
+        if (f)
           fwd_anchor_ms_ = f->timestamp_ms;
-        }
         rev_ready_ = false;
       } else {
         if (!rev_ready_ || rev_anchor_ms_ != anchor)
@@ -882,7 +918,7 @@ void ArchivePlayer::Execute(const Cmd& c) {
       if (f) {
         Emit(f, true, c.generation);
         SetStatus(std::string("step ") + (c.forward ? "+1" : "-1") + ": " + FormatLocal(f->timestamp_ms));
-      } else {
+      } else if (!finding_in_command_) {
         SetStatus(c.forward ? "end of data" : "start of data");
       }
       return;

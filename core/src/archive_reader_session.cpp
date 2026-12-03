@@ -67,9 +67,7 @@ ArchiveManager* AcquireArchiveManager(const ReaderConfig& cfg) {
   const std::set<std::string> wanted(cfg.drives.begin(), cfg.drives.end());
   for (const auto& d : g_am_drives) {
     if (!wanted.count(d)) {
-      // Note: ArchiveManager::DeleteDevice does not remove the drive from its internal ReaderWorker,
-      // so reads may still search a removed drive until the tester restarts.
-      am->DeleteDevice(Utf8ToAcp(d));
+      am->DeleteDevice(Utf8ToAcp(d));  // also stops reading from it (ArchiveModule.DeleteDeviceStopsReadingThatDrive)
     }
   }
   for (const auto& d : wanted) {
@@ -190,7 +188,8 @@ void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const
         break;
       }
     }
-    r.hint = std::string("Profile is 'Auto': archive files are named *_primary / *_secondary, so nothing matches.") +
+    r.hint = std::string("Profile is 'Auto': the archive_manager reader does not resolve Auto to a recording profile; it searches for "
+                         "*_auto.dat, which the recorder never writes.") +
              (r.suggest_profile ? " The buttons below switch the profile to " + MediaProfile(r.suggest_profile).ToString() +
                                       " and read the nearest recording."
                                 : " Select Primary or Secondary (no recording was found for either).");

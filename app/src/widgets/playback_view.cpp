@@ -163,8 +163,8 @@ void PlaybackView::Update(ID3D11Device* device, ID3D11DeviceContext* context) {
         last_peek_ui_ms_ = std::chrono::duration<double, std::milli>(Clock::now() - peek_requested_).count();
         last_peek_player_ = player_->Stats().last_seek;
         const auto& s = last_peek_player_;
-        BLAZE_LOG_INFO("[Timeline] peek {} -> shown {} in {:.0f} ms (player {:.0f} ms: seek+gop {:.0f}, decode {:.0f} ({} frames), seek next {:.0f}, read next {:.0f})",
-                       peek_target_, shown_ms_, last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded, s.seek_next, s.read_next);
+        BLAZE_LOG_INFO("[Timeline] peek {} -> shown {} in {:.0f} ms (player {:.0f} ms: Seek+GetStreamGop {:.0f}, decode {:.0f} ({} frames))",
+                       peek_target_, shown_ms_, last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded);
       }
     }
     return;
@@ -307,7 +307,7 @@ float PlaybackView::ControlsHeight() const {
   float h = ImGui::GetFrameHeightWithSpacing() * 2.0f + ImGui::GetTextLineHeightWithSpacing() + st.ItemSpacing.y;  // transport + timeline + labels
   h += ImGui::GetFrameHeightWithSpacing();                                                                         // stats header
   if (show_stats_)
-    h += ImGui::GetTextLineHeightWithSpacing() * 6.0f;
+    h += ImGui::GetTextLineHeightWithSpacing() * 8.0f;
   return h;
 }
 
@@ -474,11 +474,16 @@ void PlaybackView::DrawStats() {
               st.hardware ? "HW (D3D11VA)" : "SW", st.fallback.empty() ? "" : (" - HW unavailable: " + st.fallback).c_str());
   ImGui::Text("reverse buffer %zu frames (%zu MB) | P-frames skipped before first I-frame %llu", st.reverse_buffered, st.reverse_buffered_mb,
               static_cast<unsigned long long>(st.skipped_until_key));
-  const bool problems = st.ts_regressions || st.prev_fallbacks;
-  ImGui::TextColored(problems ? ui::ColorWarn() : ui::ColorDim(),
-                     "timestamp regressions %llu | gaps > 1 s %llu | GetPrevData null fallbacks %llu (archive_manager)",
-                     static_cast<unsigned long long>(st.ts_regressions), static_cast<unsigned long long>(st.gaps),
-                     static_cast<unsigned long long>(st.prev_fallbacks));
+  // archive_manager findings: results against its read API contract (never worked around).
+  auto u = [](uint64_t v) { return static_cast<unsigned long long>(v); };
+  ImGui::TextColored(st.findings ? ui::ColorError() : ui::ColorDim(),
+                     "archive_manager findings %llu: GetNextData out of order / repeated %llu | GetPrevData not older %llu, null too early %llu | "
+                     "Seek(Prev) failed in range %llu | GOP without I-frame %llu, out of order %llu",
+                     u(st.findings), u(st.ts_regressions), u(st.prev_regressions), u(st.prev_null_early), u(st.seek_failures), u(st.gop_without_key),
+                     u(st.order_errors));
+  if (!st.last_finding.empty())
+    ImGui::TextColored(ui::ColorError(), "last: %s", st.last_finding.c_str());
+  ImGui::TextDisabled("recording: gaps > 1 s %llu | frames with equal timestamps %llu", u(st.gaps), u(st.same_timestamps));
   ImGui::TextDisabled("player: %s", player_->Status().c_str());
 }
 
@@ -564,9 +569,8 @@ bool PlaybackView::SelfTestStep(const std::string& out_path) {
                  tester::FormatLocal(peek_target_).c_str(), player_->Status().c_str());
       else
         snprintf(line, sizeof(line),
-                 "peek %d @ %s: click->shown %.0f ms | player %.0f ms (seek+gop %.0f, decode %.0f / %d frames, seek next %.0f, read next %.0f)\n",
-                 selftest_index_, tester::FormatLocal(peek_target_).c_str(), last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded, s.seek_next,
-                 s.read_next);
+                 "peek %d @ %s: click->shown %.0f ms | player %.0f ms (Seek+GetStreamGop %.0f, decode %.0f / %d frames)\n",
+                 selftest_index_, tester::FormatLocal(peek_target_).c_str(), last_peek_ui_ms_, s.total, s.seek_gop, s.decode, s.decoded);
       selftest_report_ += line;
       peek_pending_ = false;
       ++selftest_index_;

@@ -195,7 +195,7 @@ TEST(PlayerData, TimelinePeekForwardReverseAndStep) {
 
   const PlayerStats st = p.Stats();
   EXPECT_EQ(st.ts_regressions, 0u);
-  std::cout << "  next calls " << st.next_calls << " (avg " << st.avg_next_ms << " ms), prev calls " << st.prev_calls << " (fallbacks " << st.prev_fallbacks << ", avg "
+  std::cout << "  next calls " << st.next_calls << " (avg " << st.avg_next_ms << " ms), prev calls " << st.prev_calls << " (findings " << st.findings << ", avg "
             << st.avg_prev_ms << " ms), decoded " << st.frames_decoded << " (avg " << st.avg_decode_ms << " ms), skipped until key "
             << st.skipped_until_key << "\n";
 }
@@ -290,8 +290,8 @@ TEST(PlayerData, PeekLatency) {
       const double wall = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
       Collect(p, 1);
       const auto s = p.Stats().last_seek;
-      std::printf("  %s peek %+8lld s: total %6.1f ms (wall %6.1f) | seek+gop %6.1f | decode %6.1f (%2d frames) | seek next %6.1f | read next %6.1f\n",
-                  hw ? "HW" : "SW", static_cast<long long>(offset / 1000), s.total, wall, s.seek_gop, s.decode, s.decoded, s.seek_next, s.read_next);
+      std::printf("  %s peek %+8lld s: total %6.1f ms (wall %6.1f) | Seek+GetStreamGop %6.1f | decode %6.1f (%2d frames)\n",
+                  hw ? "HW" : "SW", static_cast<long long>(offset / 1000), s.total, wall, s.seek_gop, s.decode, s.decoded);
     }
   }
   if (context)
@@ -387,10 +387,10 @@ TEST(PlayerData, ReverseCrossesRecordingGap) {
         break;
       std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
-    std::printf("  reverse from %s: %zu frames, gap %s -> %s, %zu frames after it, state %d, status '%s', GetPrevData fallbacks %llu\n",
+    std::printf("  reverse from %s: %zu frames, gap %s -> %s, %zu frames after it, state %d, status '%s', archive_manager findings %llu\n",
                 FormatLocal(first[0]->timestamp_ms).c_str(), frames, jump_from ? FormatLocal(jump_from).c_str() : "-",
                 jump_to ? FormatLocal(jump_to).c_str() : "-", after_jump, static_cast<int>(p.State()), p.Status().c_str(),
-                static_cast<unsigned long long>(p.Stats().prev_fallbacks));
+                static_cast<unsigned long long>(p.Stats().findings));
     EXPECT_GT(jump_to, 0u) << "reverse playback did not cross the gap (last frame " << FormatLocal(prev) << ")";
     EXPECT_GE(after_jump, 30u);
   }
@@ -524,8 +524,8 @@ TEST(PlayerData, ForwardCrossesRecordingGap) {
       fwd = Collect(p, 1);
     }
     ASSERT_FALSE(fwd.empty()) << (play ? "play" : "step") << ": " << p.Status();
-    std::printf("  %s from %s -> %s (GetNextData repeats sought past: %llu)\n", play ? "play" : "step", FormatLocal(before_gap).c_str(),
-                FormatLocal(fwd[0]->timestamp_ms).c_str(), static_cast<unsigned long long>(p.Stats().next_repeats));
+    std::printf("  %s from %s -> %s (archive_manager findings: %llu)\n", play ? "play" : "step", FormatLocal(before_gap).c_str(),
+                FormatLocal(fwd[0]->timestamp_ms).c_str(), static_cast<unsigned long long>(p.Stats().findings));
     EXPECT_GT(fwd[0]->timestamp_ms, *in_gap) << "did not reach the recording after the gap";
     for (size_t i = 1; i < fwd.size(); ++i)
       EXPECT_GT(fwd[i]->timestamp_ms, fwd[i - 1]->timestamp_ms);
