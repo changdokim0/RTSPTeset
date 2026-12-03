@@ -3,7 +3,11 @@
 Test harness for the **archive_manager** read path (`modules/archive_manager`) and for RTSP streaming load.
 
 > `modules/archive_manager/` (and `modules/blaze_logger/`) is the module under test, copied from another
-> project. **Do not modify it here.** The tester only calls its public API. If you find a bug in it, fix it upstream.
+> project. The tester only calls its public API.
+> - **Bugs are fixed in the module itself, never worked around in the tester.** The tester reports what the module
+>   gets wrong (status, stats, failing tests), so that bugs stay visible.
+> - Module fixes are kept in their own commits (`fix(archive_manager): ...`), each with a test in
+>   `tests/test_archive_module.cpp`, so they can be sent upstream.
 >
 > To update it, copy the upstream folder over `modules/archive_manager/` as is:
 > - All `*.cc` files are picked up automatically, using the same globs as its `CMakeLists.txt`.
@@ -61,7 +65,12 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
   - **◀ Reverse** reads with `GetPrevData`, which returns a whole GOP. The GOP is decoded in one pass and shown newest first.
   - **|< -1 / +1 >|** step one frame. **- / +** change the speed (1/8x to 16x). When decoding cannot keep up, the actual speed is shown.
   - **Meta boxes** draws ONVIF bounding boxes from the metadata stream.
-  - **Playback stats** shows call and decode timings, and the timestamp regressions and `GetPrevData` fallbacks found while playing.
+  - **Playback stats** shows call and decode timings, and the **archive_manager findings** of the session.
+    - Findings are results that break the read API contract: a frame repeated or going back, `GetPrevData` data that is
+      not older or `null` while older recordings exist, `Seek(Prev)` failing inside the recorded range, or a GOP without
+      its I-frame. Playback stops with `stopped: ... (archive_manager)`. Nothing is worked around.
+    - The player reads the way the API is designed: `Seek(Prev)` → `GetStreamGop(Target)` → `GetNextData` forward, and
+      `GetStreamGop(Target)` → `GetPrevData` backward.
 
   - **Shared position with Archive Reader**: the timeline and the ArchiveManager API point at the same time.
     - When the timeline moves (click, drag, step, playback), the **Time** field follows it, unless you are typing in it.
@@ -139,6 +148,9 @@ Unit tests need no data. The archive regression tests are skipped unless these e
 
 - **UI test**: derive from `Panel` (`app/src/app_context.h`), implement `Name()` and `Draw()`, and register it in
   `App::App()` (`app/src/app.cpp`). Put the logic in `core/` (`BlazeArchiveTester.Core`), so that it can also be unit tested.
+- **archive_manager test**: build the recordings it needs with `tests/archive_fixture.h` (files in the reader's on-disk
+  format, in a temp folder: gaps, one-frame files, several drives, growing files) and call the `ArchiveManager` API, as
+  `tests/test_archive_module.cpp` does. These tests run everywhere, without archive data.
 - **Automated test**: add a `TEST(...)` to `tests/`. If the test needs real data, read the location from an
   environment variable and `GTEST_SKIP()` when the variable is not set.
 - After adding or removing source files, run `powershell -ExecutionPolicy Bypass -File build\update_vs_filters.ps1`
