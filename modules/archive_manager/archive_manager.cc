@@ -48,12 +48,16 @@ ArchiveManager::ArchiveManager() {
 void ArchiveManager::Destroy() {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - Destroy +++");
   destroyed_ = true;
-  std::unique_lock<std::shared_mutex> lock(mtx_worker);
-  for (auto& pair : archive_workers) {
+  std::map<std::string, std::shared_ptr<ArchiveWorker>> workers;
+  {
+    std::unique_lock<std::shared_mutex> lock(mtx_worker);
+    workers.swap(archive_workers);
+    device_session_index.clear();
+  }
+  // Outside the manager lock, see DeleteDevice.
+  for (auto& pair : workers) {
     if (pair.second) pair.second->Shutdown();
   }
-  archive_workers.clear();
-  device_session_index.clear();
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - Destroy ---");
 }
 
@@ -159,18 +163,30 @@ bool ArchiveManager::AddSession(std::string device_driver, SessionID session_id)
 
 bool ArchiveManager::DeleteDevice(std::string device_driver) {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - DeleteDevice  [{}]", device_driver);
-  std::unique_lock<std::shared_mutex> lock(mtx_worker);
-  archive_workers.erase(device_driver);
-  reader_worker_.DelDrive(device_driver);  // AddDevice registered it for reading too
-  // Forget the streams recorded on this drive: the next PushDataGroup adds them on its drive again.
-  // Left in place, archive_workers[device_session_index[id]] re-created the drive as a null worker,
-  // and the next call dereferenced it (PushDataGroup -> CheckWorkerDrive, SetSavePath, GetSaveStatus...).
-  for (auto it = device_session_index.begin(); it != device_session_index.end();)
-    it = it->second == device_driver ? device_session_index.erase(it) : std::next(it);
+  std::shared_ptr<ArchiveWorker> worker;
+  {
+    std::unique_lock<std::shared_mutex> lock(mtx_worker);
+    auto found = archive_workers.find(device_driver);
+    if (found != archive_workers.end()) {
+      worker = std::move(found->second);
+      archive_workers.erase(found);
+    }
+    reader_worker_.DelDrive(device_driver);  // AddDevice registered it for reading too
+    // Forget the streams recorded on this drive: the next PushDataGroup adds them on its drive again.
+    // Left in place, archive_workers[device_session_index[id]] re-created the drive as a null worker,
+    // and the next call dereferenced it (PushDataGroup -> CheckWorkerDrive, SetSavePath, GetSaveStatus...).
+    for (auto it = device_session_index.begin(); it != device_session_index.end();)
+      it = it->second == device_driver ? device_session_index.erase(it) : std::next(it);
+  }
   {
     std::unique_lock<std::shared_mutex> drive_lock(mtx_registered_drives_);
     registered_drives_.erase(device_driver);
   }
+  // Stop the drive outside the manager lock: its threads finish their writes and its files are closed.
+  // Under the lock every other channel waited for that (PushDataGroup takes the lock), and a write
+  // result callback that called the manager deadlocked with the thread being joined.
+  if (worker)
+    worker->Shutdown();
   return true;
 }
 

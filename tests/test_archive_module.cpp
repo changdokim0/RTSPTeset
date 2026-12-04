@@ -716,3 +716,46 @@ TEST(ArchiveModule, FileEndsBeforeIndexOffsetsOverflow) {
   EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
   EXPECT_EQ(VideoTimes(v), testfx::FrameTimes(gops));
 }
+
+// DeleteDevice must not stop the drive (join its threads, close its files) while it holds the manager
+// lock: every other channel waits meanwhile, and a write-result callback that calls the manager (here
+// GetSaveStatus) deadlocks with it.
+TEST(ArchiveModule, DeleteDeviceDoesNotStopTheDriveUnderTheManagerLock) {
+  ArchiveFixture fx("deletedevice_lock");
+  ArchiveManager* am = tester::AcquireArchiveManagerFor(fx.Config());
+  const std::string drive = fx.DrivePath("A");
+  const SessionID session(fx.Channel(), PnxMediaArchiveInfo::EPurpose::kRecord, MediaProfile(MediaProfile::kPrimary));
+  struct Shared {
+    std::atomic<bool> first{true};
+    std::promise<void> in_callback;
+  };
+  auto shared = std::make_shared<Shared>();
+  auto in_callback = shared->in_callback.get_future();
+  am->CallbackWriteResult(session, [shared, am](SessionID, bool, std::shared_ptr<std::vector<FrameWriteIndexData>>) {
+    if (!shared->first.exchange(false))
+      return;
+    shared->in_callback.set_value();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));  // DeleteDevice starts meanwhile
+    am->GetSaveStatus();                                           // takes the manager lock
+  });
+  ASSERT_TRUE(am->PushDataGroup(MakeGroup(fx.Channel(), drive, {Utc("2026-11-26 10:00:00"), 10}, 16)));
+  ASSERT_TRUE(am->Flush(session));  // the drive's thread writes the GOP and reports it
+  ASSERT_EQ(in_callback.wait_for(std::chrono::seconds(10)), std::future_status::ready) << "no write result";
+
+  auto done = std::make_shared<std::atomic<bool>>(false);
+  std::thread del([am, drive, done] {
+    am->DeleteDevice(drive);
+    *done = true;
+  });
+  for (int i = 0; i < 1000 && !*done; ++i)
+    std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  if (!*done) {
+    // The manager lock stays held: no later test could run.
+    std::cerr << "[  FAILED  ] ArchiveModule.DeleteDeviceDoesNotStopTheDriveUnderTheManagerLock: DeleteDevice deadlocked (it "
+                 "waits for the drive's thread while it holds the manager lock)"
+              << std::endl;
+    std::_Exit(3);
+  }
+  del.join();
+  am->DeleteCallbackFunction(session);
+}
