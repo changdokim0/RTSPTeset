@@ -1,6 +1,7 @@
 # BLAZE Archive Tester
 
-Test harness for the **archive_manager** read path (`modules/archive_manager`) and for RTSP streaming load.
+Test harness for **archive_manager** (`modules/archive_manager`) and for RTSP streaming load. The app exercises the
+archive_manager read path; the tests cover its read path and its write (recording) path.
 
 > `modules/archive_manager/` (and `modules/blaze_logger/`) is the module under test, copied from another
 > project. The tester only calls its public API.
@@ -20,10 +21,10 @@ Test harness for the **archive_manager** read path (`modules/archive_manager`) a
 
 | Path | What |
 |---|---|
-| `core/` | `BlazeArchiveTester.Core` static lib, no UI. Wraps archive_manager / FFmpeg / RTSP client into testable pieces. Also compiles the archive_manager sources unmodified. |
+| `core/` | `BlazeArchiveTester.Core` static lib, no UI. Wraps archive_manager / FFmpeg / RTSP client into testable pieces. Also compiles the archive_manager sources. |
 | `app/` | Dear ImGui (Win32 + D3D11) application → `x64/<Config>/BlazeArchiveTester.exe` |
 | `tests/` | GoogleTest suite → `x64/<Config>/BlazeArchiveTester.Tests.exe` |
-| `modules/` | Modules under test, copied unmodified from upstream: `archive_manager`, `blaze_logger` |
+| `modules/` | Modules under test, copied from upstream: `archive_manager`, `blaze_logger`. Fixes are in `fix(archive_manager): ...` commits. |
 | `RTSP/` | RTSP client library (`lib/<Config>/RTSPClient[d].lib`) |
 | `third_party/` | Dear ImGui v1.91.5-docking, GoogleTest v1.15.2 (only the files we build) |
 | `build/Common.props` | Shared include paths, output dirs, link libs |
@@ -149,6 +150,9 @@ Unit tests need no data. The archive regression tests are skipped unless these e
 | `ARCHIVE_TEST_TIME` | `1795393230000` or `2026-11-23 00:20:30Z` |
 | `ARCHIVE_TEST_PROFILE` | `1` (primary, default) / `2` (secondary) |
 
+`ArchiveModule.FramesPast2GiBAreReadable` records a 2.1 GB file into the temp folder. It runs only with
+`ARCHIVE_TEST_LARGE_FILE=1`; `FileEndsBeforeIndexOffsetsOverflow` checks the same with a small limit by default.
+
 ## Adding a new test
 
 - **UI test**: derive from `Panel` (`app/src/app_context.h`), implement `Name()` and `Draw()`, and register it in
@@ -156,6 +160,10 @@ Unit tests need no data. The archive regression tests are skipped unless these e
 - **archive_manager test**: build the recordings it needs with `tests/archive_fixture.h` (files in the reader's on-disk
   format, in a temp folder: gaps, one-frame files, several drives, growing files) and call the `ArchiveManager` API, as
   `tests/test_archive_module.cpp` does. These tests run everywhere, without archive data.
+  - Write path: record with `DirectWriter` (runs `IOWorker` on the test thread, so the test decides when data is
+    written and which time the worker sees, and collects the write results) or with `ArchiveManager::PushDataGroup`,
+    then read back with `ReadVideo` and check every payload with `Intact`.
+  - Disk errors: `WriteBlocker` makes the recorder's writes to a file fail from an offset on (byte-range lock).
 - **Automated test**: add a `TEST(...)` to `tests/`. If the test needs real data, read the location from an
   environment variable and `GTEST_SKIP()` when the variable is not set.
 - After adding or removing source files, run `powershell -ExecutionPolicy Bypass -File build\update_vs_filters.ps1`

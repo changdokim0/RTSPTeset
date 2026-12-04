@@ -85,7 +85,7 @@
     <ClCompile Include="src\time_util.cpp" />
     <ClCompile Include="src\yuv_convert.cpp" />
   </ItemGroup>
-  <!-- Module under test (read-only). Same globs as archive_manager/CMakeLists.txt, so a freshly copied
+  <!-- Module under test (its fixes are in fix(archive_manager) commits). Same globs as archive_manager/CMakeLists.txt, so a freshly copied
        upstream archive_manager builds without editing this project. -->
   <ItemGroup Label="Module under test (read-only)">
     <ClCompile Include="..\modules\archive_manager\*.cc" />
