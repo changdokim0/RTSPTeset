@@ -113,6 +113,8 @@ enum FlushType {
 extern int g_dio_page_size_;
 extern int g_dio_buffer_size_;
 extern int g_dio_indexer_size_;
+// A recording file ends before its data reaches this size: ArchiveIndexHeader::file_offset is an int.
+extern long long g_archive_file_max_size_;
 
 ///////////////////////////////////////
 // define param's

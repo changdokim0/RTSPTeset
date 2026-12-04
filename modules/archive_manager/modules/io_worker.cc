@@ -281,6 +281,16 @@ bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffe
     BLAZE_LOG_INFO("[ArchiveL] index of [{}] is full, continue in a new file", write_file_name_.c_str());
     change_file_ = true;
   }
+  // Offsets in the index are ints: the chunk must end below g_archive_file_max_size_ (2 GiB). A stream
+  // above ~28 Mbit/s, or one whose timestamps stall (no time based file change), reached it.
+  if (file_handle_ != InvalidHandle) {
+    const long long position = platform_file_.GetDatFilePosition(file_handle_);
+    const long long chunk_end = position + write_file_data_handle_->buffer_pos + static_cast<long long>(gop_buffers->GetChunkTotalSize());
+    if (position >= 0 && chunk_end > g_archive_file_max_size_) {
+      BLAZE_LOG_INFO("[ArchiveL] [{}] reached the file size limit, continue in a new file", write_file_name_.c_str());
+      change_file_ = true;
+    }
+  }
   if (!UpdateFileNameByCondition(file_handle_, gop_buffers->GetChunkBeginTime())) {
     BLAZE_LOG_ERROR("[ArchiveL] [{}][{}]{}] UpdateFileNameByCondition error", channel_uuid_, stream_id_, profile_.ToString());
     CallbackWirteStatusIWTAW(session_id_, false, gop_buffers->GetFrameInfos(save_driver_.string()));

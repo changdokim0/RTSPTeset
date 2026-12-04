@@ -35,7 +35,8 @@
 
 int g_dio_page_size_ = 4096;
 int g_dio_buffer_size_ = g_dio_page_size_ * (244 * 1.5);
-int g_dio_indexer_size_ = g_dio_page_size_ * 20;  // 45kbyte 
+int g_dio_indexer_size_ = g_dio_page_size_ * 20;  // 45kbyte
+long long g_archive_file_max_size_ = 0x7FFFFFFF;  // INT_MAX: the largest ArchiveIndexHeader::file_offset
 
 std::string GetStreamID(SessionID session_id) {
   std::string stream_id = session_id.channel_uuid + "_" + session_id.profile.ToString();

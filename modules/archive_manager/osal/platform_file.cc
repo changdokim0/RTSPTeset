@@ -189,11 +189,13 @@ long long PlatformFile::GetDatFilePosition(FileHandle& file_handle) {
   long long newPosition = 0;
   try {
 #ifdef _WIN32
-    newPosition = SetFilePointer(file_handle, 0, NULL, FILE_CURRENT);
-    if (newPosition == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+    // 64-bit position (SetFilePointer without its high part fails past 4 GiB).
+    LARGE_INTEGER distance{}, position{};
+    if (!SetFilePointerEx(file_handle, distance, &position, FILE_CURRENT)) {
       BLAZE_LOG_ERROR("Fail GetDatFilePosition file[{}], error code[{}]", file_name_.c_str(), GetLastError());
       return -1;
     }
+    newPosition = position.QuadPart;
 #else
     newPosition = lseek(file_handle, 0, SEEK_CUR);
     if (newPosition == (off_t)-1) {
@@ -212,12 +214,15 @@ bool PlatformFile::SetDatFilePosition(FileHandle& file_handle, long long offset)
   std::lock_guard<std::mutex> lock(file_mtx_);
   try {
 #ifdef _WIN32
-    long long newPosition = SetFilePointer(file_handle, offset, NULL, FILE_BEGIN);
-    if (newPosition == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
+    // 64-bit offset: SetFilePointer took it as a 32-bit LONG, so past 2 GiB the index flush could not
+    // seek back, and the data that followed was written over the start of the file.
+    LARGE_INTEGER distance{};
+    distance.QuadPart = offset;
+    if (!SetFilePointerEx(file_handle, distance, nullptr, FILE_BEGIN)) {
       BLAZE_LOG_ERROR("Fail SetDatFilePosition file[{}], error msg[{}]", file_name_.c_str(), GetLastError());
       return false;
-    }else
-      return true;
+    }
+    return true;
 #else
     off_t newPosition = lseek(file_handle, offset, SEEK_SET);
     if (newPosition == (off_t)-1) {

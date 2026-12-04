@@ -660,3 +660,59 @@ TEST(ArchiveModule, FullIndexContinuesInNewFile) {
   EXPECT_EQ(v.size(), gops.size());
   EXPECT_EQ(v, testfx::FrameTimes(gops));
 }
+
+// Index offsets are 32-bit (ArchiveIndexHeader::file_offset is an int), and on Windows PlatformFile moved
+// the file pointer with a 32-bit offset: past 2 GiB the index flush could not seek back, and the data that
+// followed was written over the start of the file. A file must end before 2 GiB.
+// Opt-in, it writes 2.1 GB: ARCHIVE_TEST_LARGE_FILE=1.
+TEST(ArchiveModule, FramesPast2GiBAreReadable) {
+  if (testutil::Env("ARCHIVE_TEST_LARGE_FILE") != "1")
+    GTEST_SKIP() << "set ARCHIVE_TEST_LARGE_FILE=1 to run (writes 2.1 GB to the temp folder)";
+  std::error_code ec;
+  const auto space = fs::space(fs::temp_directory_path(), ec);
+  if (ec || space.available < 3ull * 1024 * 1024 * 1024)
+    GTEST_SKIP() << "needs 3 GB free in the temp folder";
+  ArchiveFixture fx("large_file");
+  const size_t frame = 4 * 1024 * 1024;
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  std::vector<Gop> gops;
+  for (int i = 0; i < 520; ++i)  // 520 x 4 MiB = 2080 MiB within one file's time: the last frames lie past 2 GiB
+    gops.push_back({t0 + static_cast<uint64_t>(i) * 100, 1});
+  {
+    DirectWriter w(fx, "A");
+    for (const auto& g : gops)
+      w.Push(g, frame);
+  }
+  const std::vector<Gop> first(gops.begin(), gops.begin() + 8), last(gops.end() - 8, gops.end());
+  for (const std::vector<Gop>* part : {&first, &last}) {
+    SCOPED_TRACE(part == &first ? "start of the recording" : "end of the recording");
+    const auto v = ReadVideo(fx, part->front().start_ms, {"A"}, part->size());
+    EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
+    EXPECT_EQ(VideoTimes(v), testfx::FrameTimes(*part));
+  }
+}
+
+// The same with a 3 MiB limit (g_archive_file_max_size_): the recording continues in new files, and
+// every frame is readable.
+TEST(ArchiveModule, FileEndsBeforeIndexOffsetsOverflow) {
+  struct RestoreLimit {
+    long long value = g_archive_file_max_size_;
+    ~RestoreLimit() { g_archive_file_max_size_ = value; }
+  } restore;
+  g_archive_file_max_size_ = 3 * 1024 * 1024;
+  ArchiveFixture fx("file_limit");
+  const size_t frame = 1024 * 1024;
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  std::vector<Gop> gops;
+  for (int i = 0; i < 8; ++i)
+    gops.push_back({t0 + static_cast<uint64_t>(i) * 100, 1});
+  {
+    DirectWriter w(fx, "A");
+    for (const auto& g : gops)
+      w.Push(g, frame);
+  }
+  EXPECT_GE(DatFiles(fx, "A").size(), 3u) << "8 MiB of frames, files of at most 3 MiB";
+  const auto v = ReadVideo(fx, t0);
+  EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
+  EXPECT_EQ(VideoTimes(v), testfx::FrameTimes(gops));
+}
