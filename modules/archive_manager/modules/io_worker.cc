@@ -241,7 +241,9 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
       if (base_data && archive_chunk_buffer) {
         auto saving_drive = archive_chunk_buffer->GetSavingDrive();
         if (!saving_drive.empty()) {
-          if (save_driver_.string().find(saving_drive.string()) == std::string::npos) {
+          // Exact comparison, as ArchiveManager compares drives. A substring search missed a move to a
+          // drive whose path is a prefix of the current one (/mnt/disk10 -> /mnt/disk1).
+          if (saving_drive.string() != save_driver_.string()) {
             if (!save_driver_.empty()) {
               change_file_ = true;
             }

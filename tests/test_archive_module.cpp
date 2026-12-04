@@ -607,3 +607,17 @@ TEST(ArchiveModule, IdleCloseWritesBufferedData) {
   }
   EXPECT_EQ(VideoTimes(ReadVideo(fx, gop.start_ms)), testfx::FrameTimes({gop})) << "the buffered GOP was dropped at the idle close";
 }
+
+// A stream moving to a drive whose path is a prefix of the current one (/mnt/disk10 -> /mnt/disk1)
+// moves there. The drive change was detected by a substring search, so it kept writing to disk10.
+TEST(ArchiveModule, StreamMovesToDriveWhosePathIsAPrefix) {
+  ArchiveFixture fx("drive_prefix");
+  const Gop first{Utc("2026-11-26 10:00:00"), 10}, second{Utc("2026-11-26 10:00:01"), 10};
+  {
+    DirectWriter w(fx, "10");
+    w.Push(first);
+    w.Push(second, 16, "1");  // the next GOP is for drive "1"
+  }
+  EXPECT_EQ(VideoTimes(ReadVideo(fx, first.start_ms, {"1"})), testfx::FrameTimes({second})) << "the GOP for drive 1 is not on drive 1";
+  EXPECT_EQ(VideoTimes(ReadVideo(fx, first.start_ms, {"10"})), testfx::FrameTimes({first}));
+}
