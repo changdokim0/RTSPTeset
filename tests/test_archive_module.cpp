@@ -878,3 +878,20 @@ TEST(ArchiveModule, WriteErrorInLargeFrameIsHandled) {
   for (uint64_t ts : testfx::FrameTimes({after1, after2}))
     EXPECT_TRUE(Contains(recorded, ts)) << Fmt(ts) << " (recorded after the error) is missing";
 }
+
+// When the last write of a file fails (at close), the file is still closed. The handle leaked: the file
+// stayed open, and could not be deleted, until the process exited.
+TEST(ArchiveModule, FileIsClosedWhenItsLastWriteFails) {
+  ArchiveFixture fx("close_error");
+  DirectWriter w(fx, "A");
+  w.Push({Utc("2026-11-26 10:00:00"), 10});
+  const auto files = DatFiles(fx, "A");
+  ASSERT_EQ(files.size(), 1u);
+  {
+    WriteBlocker error(files[0], FileSize(files[0]));  // the data written at close
+    w.Close();
+  }
+  std::error_code ec;
+  fs::remove(files[0], ec);
+  EXPECT_FALSE(ec) << "the recorder still holds the file open: " << ec.message();
+}

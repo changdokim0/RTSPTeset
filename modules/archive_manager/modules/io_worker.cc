@@ -600,25 +600,30 @@ bool IOWorker::WriteFileChange(std::string filetime, unsigned long long timestam
   BLAZE_LOG_INFO("[ArchiveL] create file : {}", write_file_name_.c_str());
   
   CreateDeviceInfoFile();
-  
-  return InitBuffer();
+
+  if (!InitBuffer()) {
+    // Without its index block the file is unusable: close it, the next chunk starts a new one. (It stayed
+    // open, and the next chunks were written into it; their index flush then overwrote their own data.)
+    BLAZE_LOG_ERROR("[ArchiveL] index block of [{}] could not be written, file closed", write_file_name_.c_str());
+    platform_file_.CloseFile(file_handle_);
+    file_handle_ = InvalidHandle;
+    return false;
+  }
+  return true;
 }
 
 bool IOWorker::FileClose() {
   if (file_handle_ != InvalidHandle) {
-
-    if (!WriteRemain(file_handle_, write_file_data_handle_->buffer_pos, true)) {
-      file_handle_ = InvalidHandle;
-      return false;
-    }
+    // The file is closed also when its last write fails. The handle used to be dropped without closing
+    // it: the file stayed open (and locked) until the process exited, one handle per failed close.
+    const bool written = WriteRemain(file_handle_, write_file_data_handle_->buffer_pos, true);
 
     BLAZE_LOG_INFO("[ArchiveL] close file [{}]", write_file_name_.c_str());
-    if (!platform_file_.CloseFile(file_handle_)) {
+    const bool closed = platform_file_.CloseFile(file_handle_);
+    if (!closed)
       printf("[ERROR] %s Failed to close a file. (path: %s)\n", __FUNCTION__, write_file_name_.c_str());
-      file_handle_ = InvalidHandle;
-      return false;
-    }
     file_handle_ = InvalidHandle;
+    return written && closed;
   }
   return true;
 }
