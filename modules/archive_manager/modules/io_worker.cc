@@ -1170,10 +1170,14 @@ std::tuple<bool, int> IOWorker::GetSaveStatus() {
 }
 
 std::shared_ptr<ArchiveChunkBuffer> IOWorker::GetMemoryFrames(int64_t timestamp) {
+  if (timestamp < 0)
+    return nullptr;
+  const unsigned long long time = static_cast<unsigned long long>(timestamp);
   std::unique_lock<std::mutex> lock(mmy_buf_mtx_);
   for (auto data : memory_buffer_frames) {
     if (auto gop_buffers = std::dynamic_pointer_cast<ArchiveChunkBuffer>(data)) {
-      if (gop_buffers->GetChunkEndTime() > timestamp && gop_buffers->GetChunkBeginTime() < timestamp) {
+      // Its first and last frame included: the time of the I-frame, or of a one-frame chunk, was never found.
+      if (gop_buffers->GetChunkBeginTime() <= time && time <= gop_buffers->GetChunkEndTime()) {
         BLAZE_LOG_INFO("[ArchiveL] IOWorker::GetMemoryFrames 1 : timestamp[{}], BeginTime[{}], EndTime[{}]", timestamp, gop_buffers->GetChunkBeginTime(),
                     gop_buffers->GetChunkEndTime());
         return gop_buffers;

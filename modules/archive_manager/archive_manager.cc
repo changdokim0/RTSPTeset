@@ -789,7 +789,9 @@ std::map<std::string, std::tuple<bool, int>> ArchiveManager::GetSaveStatus() {
 }
 
 std::shared_ptr<ArchiveChunkBuffer> ArchiveManager::GetMemoryFrames(std::string session_id, MediaProfile profile, int64_t timestamp) {
-  std::string stream_id = GetStreamID(session_id);
+  // The recording stream of this channel and profile. (GetStreamID(session_id) converted the string to a
+  // SessionID with the default profile, "unknown": no stream was ever found.)
+  std::string stream_id = GetStreamID(SessionID(session_id, PnxMediaArchiveInfo::EPurpose::kRecord, profile));
   std::shared_ptr<ArchiveWorker> workerptr = nullptr;
   {
     std::shared_lock<std::shared_mutex> lock(mtx_worker);

@@ -790,3 +790,29 @@ TEST(ArchiveModule, QueueOverflowLosesNoChunkSilently) {
   EXPECT_TRUE(lost.empty()) << lost.size() << " frames lost without a failure report, from " << Fmt(lost.front());
   EXPECT_TRUE(unreported.empty()) << unreported.size() << " recorded frames never reported as written, from " << Fmt(unreported.front());
 }
+
+// GetMemoryFrames returns the recording stream's chunk that holds the time. It ignored its profile
+// argument (the stream was looked up as profile "unknown"), so it always returned null.
+TEST(ArchiveModule, GetMemoryFramesReturnsTheChunkJustRecorded) {
+  ArchiveFixture fx("memory_frames");
+  ArchiveManager* am = tester::AcquireArchiveManagerFor(fx.Config());
+  const std::string drive = fx.DrivePath("A");
+  const MediaProfile primary(MediaProfile::kPrimary);
+  const Gop gop{Utc("2026-11-26 10:00:00"), 10};
+  ASSERT_TRUE(am->PushDataGroup(MakeGroup(fx.Channel(), drive, gop, 16)));
+  std::shared_ptr<ArchiveChunkBuffer> chunk;
+  for (int i = 0; i < 300 && !chunk; ++i) {  // the drive's thread takes the chunk asynchronously
+    chunk = am->GetMemoryFrames(fx.Channel(), primary, static_cast<int64_t>(gop.start_ms + 500));
+    if (!chunk)
+      std::this_thread::sleep_for(std::chrono::milliseconds(10));
+  }
+  EXPECT_NE(chunk, nullptr) << "GetMemoryFrames found nothing";
+  if (chunk) {
+    EXPECT_EQ(chunk->GetChunkBeginTime(), gop.start_ms);
+    EXPECT_EQ(chunk->GetChunkEndTime(), gop.start_ms + 900);
+    EXPECT_NE(am->GetMemoryFrames(fx.Channel(), primary, static_cast<int64_t>(gop.start_ms)), nullptr) << "not found at its I-frame's time";
+    EXPECT_NE(am->GetMemoryFrames(fx.Channel(), primary, static_cast<int64_t>(gop.start_ms + 900)), nullptr)
+        << "not found at its last frame's time";
+  }
+  am->DeleteDevice(drive);  // stops the stream and closes its file before the fixture folder is removed
+}
