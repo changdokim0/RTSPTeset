@@ -167,7 +167,6 @@ class IOWorker {
   void WriteDiskFail();
   bool HandleTimestampRollback(unsigned long long timestamp);
   void CheckBufferSize(int remain_size);
-  bool CloseSavedFile();
   bool DoEncryption(std::shared_ptr<ArchiveChunkBuffer> media_datas);
 
   bool DeleteEmptyFolders(const std::string& folderPath);

@@ -222,7 +222,10 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
   while (true) {
     if (file_handle_ != InvalidHandle && file_write_timestamp_ != 0 && std::abs((int)current_time - (int)file_write_timestamp_) > SAVED_TIME) {
       BLAZE_LOG_INFO("[ArchiveL] File write time exceeded. close file. [{}]", write_file_name_.c_str());
-      CloseSavedFile();
+      // Write what is still buffered, and its index, before closing (the last seconds before the
+      // stream stopped). It used to be dropped.
+      FileClose();
+      index_buffer_info_.Clear();
       file_write_timestamp_ = 0;
     }
 
@@ -1053,21 +1056,6 @@ void IOWorker::AdjustWriteBlockSize() {
 
     write_file_data_handle_->dio_buffer_size_ = dio_buffer_nomal_size;
   }
-}
-
-bool IOWorker::CloseSavedFile() {
-  write_file_data_handle_->buffer_pos = 0;
-
-  if (file_handle_ != InvalidHandle) {
-    if (!platform_file_.CloseFile(file_handle_)) {
-      printf("[ERROR] %s Failed to close a file. (path: %s)\n", __FUNCTION__, write_file_name_.c_str());
-      file_handle_ = InvalidHandle;
-      return false;
-    }
-    file_handle_ = InvalidHandle;
-    return true;
-  }
-  return true;
 }
 
 bool IOWorker::DoEncryption(std::shared_ptr<ArchiveChunkBuffer> media_datas) {

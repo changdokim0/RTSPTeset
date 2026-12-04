@@ -1,13 +1,27 @@
-// archive_manager read-path tests on synthetic recordings (tests/archive_fixture.h).
-// They run everywhere (no archive data needed) and pin down module behaviour found with the tester.
+// archive_manager tests on synthetic recordings. They run everywhere (no archive data needed) and pin
+// down module behaviour:
+//   - read path: recordings written by tests/archive_fixture.h, read with the ArchiveManager API;
+//   - write path: recorded with IOWorker / ArchiveManager::PushDataGroup into a temp folder, read back.
 
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstring>
+#include <ctime>
+#include <fstream>
+#include <functional>
+#include <future>
+#include <iostream>
+#include <iterator>
 #include <optional>
+#include <thread>
 
 #include "archive_fixture.h"
 #include "archive_manager.h"
+#include "io_worker.h"
+#include "test_helpers.h"
 #include "tester/archive_reader_session.h"
 #include "tester/time_util.h"
 
@@ -17,11 +31,23 @@ using testfx::Utc;
 
 namespace {
 
+namespace fs = std::filesystem;
+
 struct Item {
   int type = 0;  // ArchiveType: kArchiveTypeFrameVideo / kArchiveTypeAudio / kArchiveTypeMeta
   uint64_t ts = 0;
   bool key = false;
+  size_t size = 0;    // payload bytes
+  uint64_t head = 0;  // first 8 payload bytes: the frame's own timestamp in fixture and recorded frames
 };
+
+void SetPayload(Item& it, const Pnx::Media::MediaSourceFramePtr& data) {
+  if (!data)
+    return;
+  it.size = data->dataSize();
+  if (it.size >= sizeof(it.head))
+    std::memcpy(&it.head, data->data(), sizeof(it.head));
+}
 
 std::vector<Item> ChunkItems(const std::shared_ptr<ArchiveChunkBuffer>& chunk) {
   std::vector<Item> out;
@@ -31,6 +57,7 @@ std::vector<Item> ChunkItems(const std::shared_ptr<ArchiveChunkBuffer>& chunk) {
     Item it{b->archive_type, b->timestamp_msec, false};
     if (auto v = std::dynamic_pointer_cast<VideoData>(b))
       it.key = v->archive_header.frameType == Pnx::Media::VideoFrameType::I_FRAME;
+    SetPayload(it, b->buffer);
     out.push_back(it);
   }
   return out;
@@ -79,6 +106,7 @@ class Api {
         case Pnx::Media::MediaType::MetaData: it.type = kArchiveTypeMeta; break;
         default: continue;
       }
+      SetPayload(it, d->data);
       out.push_back(it);
     }
     return out;
@@ -122,6 +150,180 @@ class Api {
 }
 
 bool Contains(const std::vector<uint64_t>& v, uint64_t t) { return std::find(v.begin(), v.end(), t) != v.end(); }
+
+// ---- write path ----
+
+// One video frame as the server hands it to PushDataGroup: `size` bytes (at least 8) starting with the
+// frame's timestamp, so the frame read back can be checked.
+std::shared_ptr<PnxMediaData> MakeVideo(const std::string& channel, uint64_t ts, bool key, size_t size) {
+  std::vector<unsigned char> payload(std::max<size_t>(size, sizeof(ts)), 0);
+  std::memcpy(payload.data(), &ts, sizeof(ts));
+  auto frame = std::make_shared<Pnx::Media::VideoSourceFrame>(payload.data(), payload.size());
+  frame->frameType = key ? Pnx::Media::VideoFrameType::I_FRAME : Pnx::Media::VideoFrameType::P_FRAME;
+  frame->codecType = Pnx::Media::VideoCodecType::H264;
+  frame->resolution.width = 1920;
+  frame->resolution.height = 1080;
+  frame->frameRate = 10.0f;
+  auto d = std::make_shared<PnxMediaData>();
+  d->type = Pnx::Media::MediaType::Video;
+  d->channel_uuid = channel;
+  d->profile = MediaProfile(MediaProfile::kPrimary);
+  d->time_info.FromMilliSeconds(ts);
+  d->data = frame;
+  return d;
+}
+
+// The data group the server pushes for one GOP; every frame is `frame_size` bytes.
+std::shared_ptr<PnxMediaArchiveDataGroup> MakeGroup(const std::string& channel, const std::string& drive, const Gop& g, size_t frame_size) {
+  auto group = std::make_shared<PnxMediaArchiveDataGroup>();
+  group->SetArchivingDrive(drive);
+  group->purpose_ = PnxMediaArchiveInfo::EPurpose::kRecord;
+  for (int i = 0; i < g.frames; ++i)
+    group->PushBack(MakeVideo(channel, g.start_ms + static_cast<uint64_t>(i) * g.interval_ms, i == 0, frame_size));
+  return group;
+}
+
+// The chunk ArchiveManager::PushDataGroup builds from that group (one index entry).
+std::shared_ptr<ArchiveChunkBuffer> MakeChunk(const std::string& channel, const Gop& g, size_t frame_size) {
+  auto chunk = std::make_shared<ArchiveChunkBuffer>();
+  for (int i = 0; i < g.frames; ++i) {
+    auto d = MakeVideo(channel, g.start_ms + static_cast<uint64_t>(i) * g.interval_ms, i == 0, frame_size);
+    chunk->PushQueue(std::make_shared<VideoData>(d.get()));
+  }
+  return chunk;
+}
+
+// Records through IOWorker on the calling thread: Process() does what the drive's ArchiveWorker thread
+// does, so a test decides when the write path runs and which time it sees. Collects the write results.
+class DirectWriter {
+ public:
+  DirectWriter(const ArchiveFixture& fx, const std::string& drive)
+      : fx_(fx), drive_(drive), session_(fx.Channel(), PnxMediaArchiveInfo::EPurpose::kRecord, MediaProfile(MediaProfile::kPrimary)),
+        worker_(std::make_unique<IOWorker>(session_)) {
+    worker_->SetPath("arch");  // the fixture's base directory
+    worker_->SetStreamID(GetStreamID(session_));
+    worker_->callback_write_status_iwtaw_ = [this](SessionID, bool ok, std::shared_ptr<std::vector<FrameWriteIndexData>> infos) {
+      if (infos)
+        for (const auto& i : *infos)
+          reports_.push_back({i.packet_timestamp_msec, ok});
+    };
+  }
+  ~DirectWriter() { Close(); }
+  DirectWriter(const DirectWriter&) = delete;
+  DirectWriter& operator=(const DirectWriter&) = delete;
+
+  // Queues one GOP (one chunk, one index entry), as PushDataGroup does. `drive` overrides the drive.
+  void Queue(const Gop& g, size_t frame_size = 16, const std::string& drive = "") {
+    worker_->PushVideoChunkBuffer(fx_.DrivePath(drive.empty() ? drive_ : drive), MakeChunk(fx_.Channel(), g, frame_size));
+  }
+  // Runs the write path once, as if `seconds_later` seconds had passed.
+  void Process(unsigned int seconds_later = 0) { worker_->ProcessBuffer(Now() + seconds_later); }
+  void Push(const Gop& g, size_t frame_size = 16, const std::string& drive = "") {
+    Queue(g, frame_size, drive);
+    Process();
+  }
+  IOWorker& Worker() { return *worker_; }
+  // Releases the IOWorker: it writes what is still buffered and closes the file (as after DeleteStream).
+  void Close() { worker_.reset(); }
+
+  bool ReportedWritten(uint64_t ts) const {
+    return std::any_of(reports_.begin(), reports_.end(), [&](const Report& r) { return r.ts == ts && r.written; });
+  }
+  bool ReportedFailed(uint64_t ts) const {
+    return std::any_of(reports_.begin(), reports_.end(), [&](const Report& r) { return r.ts == ts && !r.written; });
+  }
+
+ private:
+  struct Report {
+    uint64_t ts;
+    bool written;
+  };
+  static unsigned int Now() { return static_cast<unsigned int>(time(nullptr) % UINT_MAX); }
+  const ArchiveFixture& fx_;
+  std::string drive_;
+  SessionID session_;
+  std::unique_ptr<IOWorker> worker_;
+  std::vector<Report> reports_;
+};
+
+// The recorded video frames of the fixture channel from `from` on (at most `max_frames`), in GetNextData order.
+std::vector<Item> ReadVideo(const ArchiveFixture& fx, uint64_t from, const std::vector<std::string>& drives = {"A"},
+                            size_t max_frames = SIZE_MAX) {
+  Api api(fx.Config(drives));
+  std::vector<Item> out;
+  if (!api.Seek(from, true))
+    return out;
+  for (int calls = 0; calls < 100000 && out.size() < max_frames; ++calls) {
+    auto items = api.Next();
+    if (!items)
+      break;
+    for (const auto& it : *items)
+      if (it.type == kArchiveTypeFrameVideo && out.size() < max_frames)
+        out.push_back(it);
+  }
+  return out;
+}
+
+// Frames read back are the recorded ones: each payload starts with the frame's own timestamp and has
+// the recorded size, and time goes forward.
+::testing::AssertionResult Intact(const std::vector<Item>& v, const std::function<size_t(uint64_t)>& size_of) {
+  for (size_t i = 0; i < v.size(); ++i) {
+    if (v[i].head != v[i].ts)
+      return ::testing::AssertionFailure() << "frame " << i << " (" << Fmt(v[i].ts) << ") holds the data of " << v[i].head;
+    if (v[i].size != size_of(v[i].ts))
+      return ::testing::AssertionFailure() << "frame " << i << " (" << Fmt(v[i].ts) << "): " << v[i].size << " bytes, recorded "
+                                           << size_of(v[i].ts);
+    if (i > 0 && v[i].ts <= v[i - 1].ts)
+      return ::testing::AssertionFailure() << "frame " << i << ": " << Fmt(v[i].ts) << " after " << Fmt(v[i - 1].ts);
+  }
+  return ::testing::AssertionSuccess();
+}
+
+std::vector<fs::path> DatFiles(const ArchiveFixture& fx, const std::string& drive) {
+  std::vector<fs::path> out;
+  std::error_code ec;
+  for (auto it = fs::recursive_directory_iterator(fx.DrivePath(drive), ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec))
+    if (it->path().extension() == ".dat")
+      out.push_back(it->path());
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+uint64_t FileSize(const fs::path& p) {
+  std::error_code ec;
+  const auto size = fs::file_size(p, ec);
+  return ec ? 0 : size;
+}
+
+// While it lives, writes to `file` from offset `from` on fail (ERROR_LOCK_VIOLATION), as on a failing
+// disk. The index block below `from` stays writable. Uses a byte-range lock on a second handle.
+class WriteBlocker {
+ public:
+  WriteBlocker(const fs::path& file, uint64_t from) {
+    handle_ = CreateFileW(file.wstring().c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (handle_ == INVALID_HANDLE_VALUE) {
+      ADD_FAILURE() << "cannot open " << file.string() << ": " << GetLastError();
+      return;
+    }
+    overlapped_.Offset = static_cast<DWORD>(from);
+    overlapped_.OffsetHigh = static_cast<DWORD>(from >> 32);
+    if (!LockFileEx(handle_, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 0, kLengthHigh, &overlapped_))
+      ADD_FAILURE() << "LockFileEx: " << GetLastError();
+  }
+  ~WriteBlocker() {
+    if (handle_ == INVALID_HANDLE_VALUE)
+      return;
+    UnlockFileEx(handle_, 0, 0, kLengthHigh, &overlapped_);
+    CloseHandle(handle_);
+  }
+  WriteBlocker(const WriteBlocker&) = delete;
+  WriteBlocker& operator=(const WriteBlocker&) = delete;
+
+ private:
+  static constexpr DWORD kLengthHigh = 0x100;  // 1 TiB
+  HANDLE handle_ = INVALID_HANDLE_VALUE;
+  OVERLAPPED overlapped_{};
+};
 
 }  // namespace
 
@@ -386,4 +588,22 @@ TEST(ArchiveModule, GopTargetKeepsDataOfTargetFrame) {
   for (const auto& it : all)
     meta_of_target |= it.type == kArchiveTypeMeta && it.ts == target + 5;
   EXPECT_TRUE(meta_of_target) << "the metadata of the target frame was skipped";
+}
+
+// ======================================================================================================
+// Write path: recorded by the module (IOWorker / PushDataGroup), read back with the read API.
+// ======================================================================================================
+
+// A stream that stops without a flush: after SAVED_TIME seconds without data the file is closed. What
+// was still in the write buffer (the last seconds before the stop) must be written, not dropped.
+TEST(ArchiveModule, IdleCloseWritesBufferedData) {
+  ArchiveFixture fx("idle_close");
+  const Gop gop{Utc("2026-11-26 10:00:00"), 10};
+  {
+    DirectWriter w(fx, "A");
+    w.Push(gop);                // much smaller than a write block: it waits in the write buffer
+    w.Process(SAVED_TIME + 1);  // no data for SAVED_TIME seconds: the file is closed
+    EXPECT_FALSE(w.Worker().IsFileOpen());
+  }
+  EXPECT_EQ(VideoTimes(ReadVideo(fx, gop.start_ms)), testfx::FrameTimes({gop})) << "the buffered GOP was dropped at the idle close";
 }
