@@ -54,7 +54,7 @@ class ARCHIVE_MANAGER_API ArchiveManager {
 
   void InitailData();
   void SetSavePath(std::filesystem::path save_path);
-  std::filesystem::path GetSavePath() { return save_path_; }
+  std::filesystem::path GetSavePath() { std::shared_lock<std::shared_mutex> lock(mtx_worker); return save_path_; }
   std::map<std::string, std::tuple<bool, int>> GetSaveStatus();
   bool AddDevice(std::string device_driver);
   bool HasDevice(std::string device_driver);

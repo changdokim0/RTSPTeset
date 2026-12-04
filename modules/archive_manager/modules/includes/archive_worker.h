@@ -46,7 +46,7 @@ class ArchiveWorker {
   ~ArchiveWorker();
 
   // device
-  void SetSavePath(std::filesystem::path save_path) { save_path_ = save_path; }
+  void SetSavePath(std::filesystem::path save_path) { std::unique_lock<std::shared_mutex> lock(mtx_ioworkers_); save_path_ = save_path; }
 
   std::shared_ptr<IOWorker> GetIOWorker(std::string session_id);
   std::map<std::string, std::shared_ptr<IOWorker>> GetIOWorkers() { std::shared_lock<std::shared_mutex> lock(mtx_ioworkers_); return io_workers_; };
@@ -84,6 +84,9 @@ class ArchiveWorker {
   std::filesystem::path driver_ = "";
   std::filesystem::path save_path_ = "";
   void RunWorkThread();
+  // Wakes the drive's threads. The epoch changes under cv_mtx_: changed outside it, a notify between a
+  // thread's check and its wait was lost, and the queued data waited for the next notify.
+  void Notify();
   std::map<std::string, std::shared_ptr<IOWorker>> io_workers_;
   std::vector<std::shared_ptr<IOWorker>> retired_io_workers_;  // erased by DeleteStream, closed and released by the manager thread
   std::shared_mutex mtx_ioworkers_;

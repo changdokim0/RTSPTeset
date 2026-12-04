@@ -52,9 +52,20 @@ ArchiveWorker::~ArchiveWorker() {
  }
 }
 
+void ArchiveWorker::Notify() {
+  {
+    std::lock_guard<std::mutex> lock(cv_mtx_);
+    ++notify_epoch_;
+  }
+  cv_.notify_all();
+}
+
 void ArchiveWorker::Shutdown() {
-  run_thread_ = false;
-  ++notify_epoch_;
+  {
+    std::lock_guard<std::mutex> lock(cv_mtx_);  // see Notify
+    run_thread_ = false;
+    ++notify_epoch_;
+  }
   cv_.notify_all();
 
   std::vector<std::thread*> threads_to_join;
@@ -150,9 +161,8 @@ bool ArchiveWorker::DeleteStream(SessionID session_id) {
   }
   
   // Notify worker threads after releasing locks
-  ++notify_epoch_;
-  cv_.notify_all();
-  
+  Notify();
+
   return true;
 }
 
@@ -169,14 +179,12 @@ bool ArchiveWorker::Flush(SessionID session_id, FlushType flush_type) {
       return false;
     }
   }
-  ++notify_epoch_;
-  cv_.notify_all();
+  Notify();
   return true;
 }
 
 void ArchiveWorker::WakeWorker() {
-  ++notify_epoch_;
-  cv_.notify_all();
+  Notify();
 }
 
 bool ArchiveWorker::SetDataEncryption(SessionID session_id,  EncryptionType encrytion_type) {
@@ -304,8 +312,7 @@ void ArchiveWorker::RunWorkThread() {
           work_threads_.pop_back();
           size_t reduced_threads = work_threads_.size();
           lock.unlock();
-          ++notify_epoch_;  // wake the removed thread even when it is already waiting
-          cv_.notify_all();
+          Notify();  // wake the removed thread even when it is already waiting
           thread_to_remove->join();
           delete thread_to_remove;
           BLAZE_LOG_INFO("[ArchiveL] worker[{}] Stopped thread {} (total workers: {}, total threads: {})", driver_.string(), current_threads, worker_count, reduced_threads);
@@ -332,8 +339,7 @@ bool ArchiveWorker::PushVideoChunkBuffer(SessionID session_id, std::string save_
 
     ret = io_workers_[stream_id]->PushVideoChunkBuffer(save_driver, media_datas);
   }
-  ++notify_epoch_;
-  cv_.notify_all();
+  Notify();
 
   return ret;
 }

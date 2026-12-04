@@ -96,8 +96,14 @@ IOWorker::~IOWorker() {
 
 void IOWorker::SetPath(std::filesystem::path save_path) {
   BLAZE_LOG_INFO("[ArchiveL] IOWorker - SetPath [{}]", save_path.string());
+  std::lock_guard<std::mutex> lock(mtx_save_path_);
   save_path_ = save_path;
 };
+
+std::filesystem::path IOWorker::SavePath() const {
+  std::lock_guard<std::mutex> lock(mtx_save_path_);
+  return save_path_;
+}
 
 bool IOWorker::PushVideoChunkBuffer(std::filesystem::path save_driver, std::shared_ptr<ArchiveChunkBuffer> media_datas) {
   if (media_datas == nullptr)    return false;
@@ -585,8 +591,9 @@ bool IOWorker::WriteFileChange(std::string filetime, unsigned long long timestam
   // the next milliseconds are tried. (Only +1 ms was tried, and that file was opened and overwritten
   // from its start when it existed as well.)
   constexpr int kNameAttempts = 10;
+  const std::filesystem::path base = save_driver_ / SavePath();
   for (int i = 0; i < kNameAttempts; ++i) {
-    write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp + i);
+    write_file_name_ = FileSearcher::GetDatFileName(base, channel_uuid_, filetime, profile_, timestamp + i);
     std::error_code ec;
     if (i + 1 < kNameAttempts && std::filesystem::exists(write_file_name_, ec))
       continue;
@@ -1258,7 +1265,7 @@ void IOWorker::CreateDeviceInfoFile() {
     std::replace(safe_ip_address.begin(), safe_ip_address.end(), '.', '-');
   }
   
-  std::filesystem::path channel_dir = save_driver_ / save_path_ / channel_uuid_;
+  std::filesystem::path channel_dir = save_driver_ / SavePath() / channel_uuid_;
   std::string deviceinfo_filename = "_M_" + safe_mac_address + "_I_" + safe_ip_address + "_C_" + std::to_string(channel_index_.value()) + ".deviceinfo";
   std::filesystem::path deviceinfo_path = channel_dir / deviceinfo_filename;
 

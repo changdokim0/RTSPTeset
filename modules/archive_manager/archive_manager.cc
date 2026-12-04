@@ -292,11 +292,12 @@ void ArchiveManager::ChangeArchiveSystemUUID(std::optional<std::string> prev_sys
     return;
   }
 
+  const std::filesystem::path current_save_path = GetSavePath();  // a copy: SetSavePath may change it meanwhile
   std::thread([=, this]() {
-    std::filesystem::path save_root_path = save_path_.parent_path().parent_path();
-    if (save_root_path.empty() || save_root_path == save_path_) {
+    std::filesystem::path save_root_path = current_save_path.parent_path().parent_path();
+    if (save_root_path.empty() || save_root_path == current_save_path) {
       BLAZE_LOG_ERROR("[ArchiveL] save_path_ is too shallow or empty: '{}'. Cannot determine archive root. Aborting.",
-                      save_path_.string());
+                      current_save_path.string());
       callback(false);
       return;
     }
@@ -473,8 +474,9 @@ void ArchiveManager::ChangeArchiveSystemUUID(std::optional<std::string> prev_sys
 
 void ArchiveManager::SetSavePath(std::filesystem::path save_path) {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - SetSavePath [{}]", save_path.string());
+  // Changed under the lock that AddDevice / GetSavePath read it with (it was assigned without a lock).
+  std::unique_lock<std::shared_mutex> lock(mtx_worker);
   save_path_ = save_path;
-  std::shared_lock<std::shared_mutex> lock(mtx_worker);
   for (const auto& worker : archive_workers) {
     worker.second->SetSavePath(save_path);
     std::map<std::string, std::shared_ptr<IOWorker>> io_workers = worker.second->GetIOWorkers();
