@@ -178,24 +178,6 @@ void ArchiveReaderSession::SuggestNearest(uint64_t time_ms, ReadResult& r) const
     return best;
   };
 
-  if (config_.profile == MediaProfile::kAuto) {
-    // 'Auto' never matches *_primary / *_secondary files: look for recordings with a real profile.
-    for (int profile : {static_cast<int>(MediaProfile::kPrimary), static_cast<int>(MediaProfile::kSecondary)}) {
-      r.suggest_prev_ms = nearest(profile, false);
-      r.suggest_next_ms = nearest(profile, true);
-      if (r.suggest_prev_ms || r.suggest_next_ms) {
-        r.suggest_profile = profile;
-        break;
-      }
-    }
-    r.hint = std::string("Profile is 'Auto': the archive_manager reader does not resolve Auto to a recording profile; it searches for "
-                         "*_auto.dat, which the recorder never writes.") +
-             (r.suggest_profile ? " The buttons below switch the profile to " + MediaProfile(r.suggest_profile).ToString() +
-                                      " and read the nearest recording."
-                                : " Select Primary or Secondary (no recording was found for either).");
-    return;
-  }
-
   r.suggest_prev_ms = nearest(config_.profile, false);
   r.suggest_next_ms = nearest(config_.profile, true);
   if (r.suggest_prev_ms == 0 && r.suggest_next_ms == 0)

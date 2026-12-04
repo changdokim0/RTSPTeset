@@ -135,6 +135,9 @@ TEST(ArchiveReaderData, SeekNextThenReadIsConsistent) {
   EXPECT_EQ(rep.CountIssues(Severity::Error), 0u) << IssuesText(rep, Severity::Error);
 }
 
+// Read contract (decided): Seek(Prev) positions at the frame at / before the requested time, so
+// GetNextData right after it starts there - usually a P-frame, not the I-frame. The frames from the
+// I-frame come from GetStreamGop(Target), see SeekPrevGopTargetThenNextPlaysEachFrameOnce.
 TEST(ArchiveReaderData, SeekPrevStartsAtOrBeforeRequestedTime) {
   REQUIRE_READER_ENV(env);
   ArchiveReaderSession s(env.config);
@@ -147,13 +150,31 @@ TEST(ArchiveReaderData, SeekPrevStartsAtOrBeforeRequestedTime) {
       break;
     }
   ASSERT_NE(first_video, nullptr);
-  // Open design question (fails on purpose until it is decided):
-  // archive_define.h describes kArchiveReadPrev as "forward gov containing an iframe from a previous
-  // time", read here as: GetNextData after Seek(Prev) starts with that I-frame. The implementation
-  // positions at the frame at / before the request time instead, and GetStreamGop(Target) returns
-  // "the iframe ~ timestamp section" (kArchiveChunkReadTarget) for decoding.
-  EXPECT_TRUE(first_video->IsKeyFrame()) << "first video after Seek(Prev) is a P-frame (see the comment)";
   EXPECT_LE(first_video->timestamp_ms, env.time_ms);
+}
+
+// Seek(Prev) -> GetStreamGop(Target) -> GetNextData: the GOP runs from its I-frame up to the frame at /
+// before the time, and GetNextData continues after that frame (none repeated, none skipped).
+TEST(ArchiveReaderData, SeekPrevGopTargetThenNextPlaysEachFrameOnce) {
+  REQUIRE_READER_ENV(env);
+  ArchiveReaderSession s(env.config);
+  ASSERT_TRUE(s.Seek(env.time_ms, false).ok);
+  auto gop = s.GetGop(true);
+  ASSERT_TRUE(gop.ok) << gop.message;
+  std::vector<const FrameRecord*> video;
+  for (const auto& rec : gop.records)
+    if (rec.IsVideo())
+      video.push_back(&rec);
+  ASSERT_FALSE(video.empty());
+  EXPECT_TRUE(video.front()->IsKeyFrame()) << "GetStreamGop(Target) does not start with the I-frame";
+  EXPECT_LE(video.back()->timestamp_ms, env.time_ms);
+  auto next = s.GetNext(ReadDataType::All, 3);
+  ASSERT_TRUE(next.ok) << next.message;
+  for (const auto& rec : next.records)
+    if (rec.IsVideo()) {
+      EXPECT_GT(rec.timestamp_ms, video.back()->timestamp_ms) << "GetNextData repeated the GOP's last frame";
+      break;
+    }
 }
 
 TEST(ArchiveReaderData, GopFullStartsWithKeyFrame) {
@@ -366,22 +387,6 @@ TEST(ArchiveReaderData, FailedSeekSuggestsNearestRecording) {
   auto rr = s.SeekAndRead(r.suggest_prev_ms, true, 10);
   ASSERT_TRUE(rr.ok) << rr.message;
   EXPECT_FALSE(rr.records.empty());
-
-  ReaderConfig autocfg = env.config;
-  autocfg.profile = 0;  // Auto
-  ArchiveReaderSession sa(autocfg);
-  auto ra = sa.Seek(env.time_ms, false);
-  EXPECT_FALSE(ra.ok);
-  EXPECT_NE(ra.hint.find("Auto"), std::string::npos) << ra.hint;
-  // Auto: the suggestion names a real profile, and reading with it returns frames.
-  ASSERT_NE(ra.suggest_profile, 0) << ra.hint;
-  ASSERT_TRUE(ra.suggest_prev_ms || ra.suggest_next_ms);
-  ReaderConfig fixed = env.config;
-  fixed.profile = ra.suggest_profile;
-  ArchiveReaderSession sf(fixed);
-  auto rf = sf.SeekAndRead(ra.suggest_prev_ms ? ra.suggest_prev_ms : ra.suggest_next_ms, true, 10);
-  ASSERT_TRUE(rf.ok) << rf.message;
-  EXPECT_FALSE(rf.records.empty());
 }
 
 // After a Seek into the middle of a GOP, GetNextData starts with P-frames. The session attaches the

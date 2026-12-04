@@ -341,6 +341,35 @@ TEST(ArchiveModule, ChunkEndingAtEndOfFileIsReadable) {
   EXPECT_EQ(v.front(), Utc("2026-11-26 10:00:01.500"));
 }
 
+// Read contract (decided): Seek(Prev) positions at the frame at / before the time. GetNextData right
+// after it starts at that frame (a P-frame here, not the I-frame). Seek(Prev) -> GetStreamGop(Target)
+// -> GetNextData plays every frame once: the GOP from its I-frame up to that frame, then the rest.
+TEST(ArchiveModule, SeekPrevGopTargetThenGetNextDataPlaysEachFrameOnce) {
+  ArchiveFixture fx("seekprev_contract");
+  const std::vector<Gop> gops = {{Utc("2026-11-26 10:00:00"), 10}, {Utc("2026-11-26 10:00:01"), 10}};
+  fx.AddFile("A", gops);
+  const uint64_t t = Utc("2026-11-26 10:00:00.350");
+  {
+    Api api(fx.Config());
+    ASSERT_TRUE(api.Seek(t, false));
+    auto first = api.Next();
+    ASSERT_TRUE(first.has_value());
+    const auto v = VideoTimes(*first);
+    ASSERT_FALSE(v.empty());
+    EXPECT_EQ(v.front(), Utc("2026-11-26 10:00:00.300")) << "got " << Fmt(v.front());
+  }
+  Api api(fx.Config());
+  ASSERT_TRUE(api.Seek(t, false));
+  const auto gop = api.Gop(true);
+  ASSERT_FALSE(gop.empty());
+  EXPECT_TRUE(gop.front().type == kArchiveTypeFrameVideo && gop.front().key) << "GetStreamGop(Target) does not start with the I-frame";
+  std::vector<uint64_t> played = VideoTimes(gop);
+  EXPECT_EQ(played.back(), Utc("2026-11-26 10:00:00.300"));
+  for (uint64_t ts : api.ReadForward(30))
+    played.push_back(ts);
+  EXPECT_EQ(played, testfx::FrameTimes(gops));
+}
+
 // GetStreamGop(Target) + GetNextData: the data that follows the target frame (its metadata) is
 // delivered, not skipped.
 TEST(ArchiveModule, GopTargetKeepsDataOfTargetFrame) {

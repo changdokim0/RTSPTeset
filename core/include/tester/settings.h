@@ -15,7 +15,7 @@ struct ArchiveSettings {
   std::string base_directory;
   std::vector<std::string> drives;  // e.g. {"D:", "E:"}; detected from this PC at start-up, not saved
   std::string channel_id;           // session / channel UUID used for Seek
-  int profile = 1;                  // MediaProfile::EProfile (1 = primary, 2 = secondary)
+  int profile = 1;                  // MediaProfile::EProfile: 1 = primary, 2 = secondary, 3 = tertiary (no Auto)
   std::string seek_time;            // last time typed in the reader panel
   std::string last_open_dir;        // last folder used in the file dialog
   std::string last_file;            // last archive file opened

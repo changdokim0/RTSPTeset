@@ -70,8 +70,6 @@ struct ReadResult {
   // before / after the requested time (0 = none).
   uint64_t suggest_prev_ms = 0;
   uint64_t suggest_next_ms = 0;
-  // When the configured profile cannot match (Auto), the profile the suggestions were found with.
-  int suggest_profile = 0;
   // Set when archive_manager threw instead of returning a failure (type: what()).
   // The call is reported as failed; the exception never escapes the session.
   std::string exception;

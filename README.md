@@ -71,6 +71,8 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
       its I-frame. Playback stops with `stopped: ... (archive_manager)`. Nothing is worked around.
     - The player reads the way the API is designed: `Seek(Prev)` → `GetStreamGop(Target)` → `GetNextData` forward, and
       `GetStreamGop(Target)` → `GetPrevData` backward.
+    - `Seek(Prev)` positions at the frame at or before the time, so `GetNextData` right after it starts there (usually a
+      P-frame). The frames from its I-frame come from `GetStreamGop(Target)`, and `GetNextData` continues after them.
 
   - **Shared position with Archive Reader**: the timeline and the ArchiveManager API point at the same time.
     - When the timeline moves (click, drag, step, playback), the **Time** field follows it, unless you are typing in it.
@@ -93,6 +95,9 @@ Panels can be docked anywhere. **View > Reset layout** restores the default layo
   - GetNextData / GetPrevData
   - GetStreamGop / GetStreamChunk
   - GetRecordTime / GetArchiveSize
+
+  **Profile** is Primary, Secondary or Tertiary. There is no Auto: the caller above archive_manager chooses the
+  profile and always passes a recording profile, and the tester does the same.
 
   Under **Low level** there are calls with no `ArchiveManager` equivalent: `FileSearcher::GetNearestFileNames`, and opening one `.dat` file with `ReaderObject`. Every call is kept in a history list with its result, records, files and time ranges.
 
