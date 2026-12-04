@@ -532,8 +532,8 @@ bool IOWorker::WriteBufferToDisk(Pnx::Media::MediaSourceFramePtr buffer_data) {
     memcpy(write_file_data_handle_->writebuffer, buffer_data->data() + remain__space, remain_size);
     write_file_data_handle_->buffer_pos = remain_size;
     // Also when the rest fills the buffer exactly: a full buffer left as it is fails every later write.
-    if (remain_size >= write_file_data_handle_->dio_buffer_size_)
-      FireBuffer();
+    if (remain_size >= write_file_data_handle_->dio_buffer_size_ && !FireBuffer())
+      return false;
 
     AdjustWriteBlockSize();
   }
@@ -696,7 +696,7 @@ bool IOWorker::WriteRaidAlignmentPadding() {
 #endif
 }
 
-void IOWorker::FireBuffer() {
+bool IOWorker::FireBuffer() {
   ////////////////////////////////////
   // If the remaining BUFFER SIZE is larger than the WRITE BUFFER SIZE, it will be used up.
 
@@ -707,12 +707,26 @@ void IOWorker::FireBuffer() {
   for (int i = 0; i < roof_count; i++) {
     memory_position = write_file_data_handle_->dio_buffer_size_ * i;
     if (!platform_file_.FileWrite(file_handle_, write_file_data_handle_->writebuffer + memory_position, write_file_data_handle_->dio_buffer_size_)) {
+      // Handled as in WriteDisk: roll the index back, drop the buffer, report the frames as failed. (The
+      // error was ignored: the frame stayed indexed with its data missing, its entry never counted as
+      // written, and no later chunk of the file was indexed.)
       BLAZE_LOG_ERROR("[ArchiveL] PlatformFile::FileWrite Fail");
+      WriteDiskFail();
+      return false;
     }
+    bitrate_monitor_.AddData(write_file_data_handle_->dio_buffer_size_);
   }
 
   memcpy(write_file_data_handle_->writebuffer, write_file_data_handle_->writebuffer + (roof_count * write_file_data_handle_->dio_buffer_size_), remain_memory);
   write_file_data_handle_->buffer_pos = remain_memory;
+
+  // Index the chunks whose data is now on disk, as WriteDisk does.
+  if (!FlushIndexInfoToDisk()) {
+    BLAZE_LOG_ERROR("[ArchiveL] FlushIndexInfoToDisk failed");
+    WriteDiskFail();
+    return false;
+  }
+  return true;
 }
 
 bool IOWorker::WriteRemain(FileHandle hFile, int remain_size, bool file_close) {

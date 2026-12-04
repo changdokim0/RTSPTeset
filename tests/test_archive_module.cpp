@@ -851,3 +851,30 @@ TEST(ArchiveModule, WriteErrorsKeepIndexInStep) {
     for (uint64_t ts : testfx::FrameTimes({gops[i]}))
       EXPECT_FALSE(w.ReportedWritten(ts)) << "GOP " << i << " was not written, but " << Fmt(ts) << " was reported as written";
 }
+
+// A frame larger than two write blocks is written block by block (FireBuffer), which ignored write
+// errors: the frame stayed indexed, its entry never counted as written, and no later chunk of the file
+// was indexed.
+TEST(ArchiveModule, WriteErrorInLargeFrameIsHandled) {
+  ArchiveFixture fx("write_error_large");
+  const size_t block = static_cast<size_t>(g_dio_page_size_) * 256;  // IOWorker write block (primary stream, not appliance)
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  const Gop opening{t0, 1}, big{t0 + 1000, 1}, after1{t0 + 2000, 10}, after2{t0 + 3000, 10};
+  {
+    DirectWriter w(fx, "A");
+    w.Push(opening);
+    const auto files = DatFiles(fx, "A");
+    ASSERT_EQ(files.size(), 1u);
+    {
+      WriteBlocker error(files[0], FileSize(files[0]) + block);  // the large frame's first block is written, the rest fails
+      w.Push(big, 3 * block);
+    }
+    w.Push(after1);
+    w.Push(after2);
+  }
+  const auto v = ReadVideo(fx, t0);
+  EXPECT_TRUE(Intact(v, [&](uint64_t ts) { return ts == big.start_ms ? 3 * block : size_t{16}; }));
+  const auto recorded = VideoTimes(v);
+  for (uint64_t ts : testfx::FrameTimes({after1, after2}))
+    EXPECT_TRUE(Contains(recorded, ts)) << Fmt(ts) << " (recorded after the error) is missing";
+}

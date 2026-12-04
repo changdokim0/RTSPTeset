@@ -154,7 +154,7 @@ class IOWorker {
   bool InitBuffer();
   bool WriteRaidAlignmentPadding();
   bool WriteRemain(FileHandle hFile, int remain_size, bool file_close = false);
-  void FireBuffer();
+  bool FireBuffer();
   bool WriteDisk(FileHandle file_handle, char* buffer, int write_size);
   bool WriteFlushMemory(FileHandle handle);
   bool UpdateFileNameByCondition(FileHandle file_handle, unsigned long long timestamp);
