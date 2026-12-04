@@ -580,15 +580,17 @@ bool IOWorker::WriteFlushMemory(FileHandle file_handle) {
 bool IOWorker::WriteFileChange(std::string filetime, unsigned long long timestamp) {
 
   FileClose();
-  write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp);
 
-  try {
-    if (std::filesystem::exists(write_file_name_)) {
-      write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp + 1);
-    }
-  } catch (const std::filesystem::filesystem_error& e) {
-    BLAZE_LOG_ERROR("[ArchiveL] filesystem error during exists check: {} - path: {}", e.what(), write_file_name_.c_str());
-    return false;
+  // Never into an existing file: FileDirectOpen only creates. When the name of the start time is taken,
+  // the next milliseconds are tried. (Only +1 ms was tried, and that file was opened and overwritten
+  // from its start when it existed as well.)
+  constexpr int kNameAttempts = 10;
+  for (int i = 0; i < kNameAttempts; ++i) {
+    write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp + i);
+    std::error_code ec;
+    if (i + 1 < kNameAttempts && std::filesystem::exists(write_file_name_, ec))
+      continue;
+    break;
   }
 
   file_handle_ = platform_file_.FileDirectOpen(write_file_name_);

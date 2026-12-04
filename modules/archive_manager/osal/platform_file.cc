@@ -56,12 +56,14 @@ FileHandle PlatformFile::FileDirectOpen(std::string file_name) {
       }
     }
     file_name_ = file_name;
+    // Creates a new file only, never opens an existing one: the recorder writes a file from its start, and
+    // with OPEN_ALWAYS / O_CREAT an existing recording of the same name was overwritten.
 #ifdef _WIN32
     std::wstring wcs2 = std::wstring().assign(file_name.begin(), file_name.end());
     HANDLE hFile = CreateFileW(wcs2.c_str(),
                               GENERIC_WRITE | GENERIC_READ,  //GENERIC_WRITE GENERIC_READ
                               FILE_SHARE_READ , NULL,
-                              OPEN_ALWAYS,  //OPEN_EXISTING, CREATE_ALWAYS
+                              CREATE_NEW,
                               FILE_FLAG_NO_BUFFERING, NULL);
 
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -71,7 +73,7 @@ FileHandle PlatformFile::FileDirectOpen(std::string file_name) {
     }
     return hFile;
 #else
-    int fd = open(file_name.c_str(), O_RDWR | O_CREAT | O_DIRECT, 0644);
+    int fd = open(file_name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT, 0644);
     if (fd == -1) {
       BLAZE_LOG_ERROR("Failed to open file[{}], error code[{}]", file_name.c_str(), strerror(errno));
       return InvalidHandle;

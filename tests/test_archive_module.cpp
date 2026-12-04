@@ -895,3 +895,24 @@ TEST(ArchiveModule, FileIsClosedWhenItsLastWriteFails) {
   fs::remove(files[0], ec);
   EXPECT_FALSE(ec) << "the recorder still holds the file open: " << ec.message();
 }
+
+// A new file never overwrites an existing one. With the file name of its start time taken, the recorder
+// tried the start time + 1 ms, and opened that file even when it existed too (OPEN_ALWAYS).
+TEST(ArchiveModule, NewFileDoesNotOverwriteExistingRecording) {
+  ArchiveFixture fx("no_overwrite");
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  const fs::path a = fx.AddFile("A", {{t0, 10}});
+  const fs::path b = fx.AddFile("A", {{t0 + 1, 10}});  // the name the recorder tries next
+  auto bytes = [](const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  const std::string a_before = bytes(a), b_before = bytes(b);
+  {
+    DirectWriter w(fx, "A");
+    w.Push({t0, 5});  // a recording that starts at t0 as well
+  }
+  EXPECT_TRUE(bytes(a) == a_before) << a.filename().string() << " was changed";
+  EXPECT_TRUE(bytes(b) == b_before) << b.filename().string() << " was overwritten";
+  EXPECT_EQ(DatFiles(fx, "A").size(), 3u) << "the new recording needs a file of its own";
+}
