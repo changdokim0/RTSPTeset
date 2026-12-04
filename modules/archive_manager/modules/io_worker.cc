@@ -313,18 +313,24 @@ bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffe
 
 
   bool fail = false;
+  auto not_written = std::make_shared<std::vector<FrameWriteIndexData>>();
   auto buffers = std::make_shared<ArchiveChunkBuffer>();
   while (true) {
     std::shared_ptr<StreamBuffer> buffer = gop_buffers->PopQueue();
     if (buffer == nullptr)
       break;
-    
+
     buffers->PushQueue(buffer);
     FrameWriteIndexData frameinfo = {buffer.get()->archive_type, buffer.get()->timestamp_msec, save_driver_};
-    index_buffer_info_.AddFrameInfo(frameinfo);
 
-    if (fail)
+    if (fail) {
+      // The rest of a chunk whose write failed is not written: report it as failed. (It was added to
+      // index_buffer_info_ after the failure had been reported, and so reported as written with the
+      // next successful write.)
+      not_written->push_back(frameinfo);
       continue;
+    }
+    index_buffer_info_.AddFrameInfo(frameinfo);
 
     if (!WriteBufferToDisk(buffer->buffer)) {
       BLAZE_LOG_ERROR("[ArchiveL] [{}][{}][{}] WriteBufferToDisk failed", channel_uuid_, stream_id_, profile_.ToString());
@@ -334,6 +340,8 @@ bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffe
 
     file_write_timestamp_ = static_cast<unsigned int>(time(nullptr) % UINT_MAX);
   }
+  if (!not_written->empty())
+    CallbackWirteStatusIWTAW(session_id_, false, not_written);
   CheckMemoryBufferSize(IOWORKER_MEMORY_BUFFER_QUEUE_MAX_COUNT);
   if (session_id_.purpose == PnxMediaArchiveInfo::EPurpose::kRecord) {
     std::unique_lock<std::mutex> lock(mmy_buf_mtx_);
@@ -858,6 +866,15 @@ void IOWorker::WriteDiskSuccess() {
 }
 
 void IOWorker::WriteDiskFail() {
+  // Roll the index back to the entries already in the index block (their data is on disk) - in the
+  // in-memory list as well. The list kept the rolled-back entries, so flushed_index_count_ (= its size
+  // below) counted entries that were not in the block: the next flush also wrote entries of chunks
+  // not written yet, and the next error rolled back to a position past entries of lost chunks, which
+  // then stayed in the index pointing at data written later.
+  constexpr int kIndexFileHeaderSize = 6;  // "PFFT"(4) + version(2)
+  if (static_cast<int>(write_file_indexer_handle.archive_indexers_.size()) > flushed_index_count_)
+    write_file_indexer_handle.archive_indexers_.resize(static_cast<size_t>(flushed_index_count_));
+  file_index_last_pos_ = kIndexFileHeaderSize + flushed_index_count_ * static_cast<int>(sizeof(ArchiveIndexHeader));
   write_file_indexer_handle.buffer_pos = file_index_last_pos_;
 
   // Move the file index position to the previous memory block position.

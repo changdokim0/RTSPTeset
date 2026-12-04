@@ -816,3 +816,38 @@ TEST(ArchiveModule, GetMemoryFramesReturnsTheChunkJustRecorded) {
   }
   am->DeleteDevice(drive);  // stops the stream and closes its file before the fixture folder is removed
 }
+
+// Write errors in the middle of a file (a failing disk): the index keeps no entry for data that was not
+// written, recording continues, and frames that were not written are not reported as written. After an
+// error the in-memory index list was out of step with the index block, so the next error left an entry
+// that pointed at data written later; the rest of the failed chunk was reported as written.
+TEST(ArchiveModule, WriteErrorsKeepIndexInStep) {
+  ArchiveFixture fx("write_errors");
+  const size_t frame = 300 * 1024;  // a GOP of 5 frames is 1.5 MB: every GOP writes at least one block
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  std::vector<Gop> gops;
+  for (int i = 0; i < 7; ++i)
+    gops.push_back({t0 + static_cast<uint64_t>(i) * 1000, 5});
+  DirectWriter w(fx, "A");
+  w.Push(gops[0], frame);
+  const auto files = DatFiles(fx, "A");
+  ASSERT_EQ(files.size(), 1u);
+  for (int i = 1; i < 7; ++i) {
+    if (i == 1 || i == 4) {
+      WriteBlocker error(files[0], FileSize(files[0]));  // the next block cannot be written
+      w.Push(gops[i], frame);
+    } else {
+      w.Push(gops[i], frame);
+    }
+  }
+  w.Close();
+  const auto v = ReadVideo(fx, t0);
+  EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
+  const auto recorded = VideoTimes(v);
+  for (int i : {2, 5, 6})
+    for (uint64_t ts : testfx::FrameTimes({gops[i]}))
+      EXPECT_TRUE(Contains(recorded, ts)) << "GOP " << i << " (recorded between / after the errors) is missing " << Fmt(ts);
+  for (int i : {1, 4})
+    for (uint64_t ts : testfx::FrameTimes({gops[i]}))
+      EXPECT_FALSE(w.ReportedWritten(ts)) << "GOP " << i << " was not written, but " << Fmt(ts) << " was reported as written";
+}
