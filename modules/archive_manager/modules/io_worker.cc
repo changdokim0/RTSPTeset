@@ -506,7 +506,8 @@ bool IOWorker::WriteBufferToDisk(Pnx::Media::MediaSourceFramePtr buffer_data) {
 
     memcpy(write_file_data_handle_->writebuffer, buffer_data->data() + remain__space, remain_size);
     write_file_data_handle_->buffer_pos = remain_size;
-    if (remain_size > write_file_data_handle_->dio_buffer_size_)
+    // Also when the rest fills the buffer exactly: a full buffer left as it is fails every later write.
+    if (remain_size >= write_file_data_handle_->dio_buffer_size_)
       FireBuffer();
 
     AdjustWriteBlockSize();

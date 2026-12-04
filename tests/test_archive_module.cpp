@@ -621,3 +621,22 @@ TEST(ArchiveModule, StreamMovesToDriveWhosePathIsAPrefix) {
   EXPECT_EQ(VideoTimes(ReadVideo(fx, first.start_ms, {"1"})), testfx::FrameTimes({second})) << "the GOP for drive 1 is not on drive 1";
   EXPECT_EQ(VideoTimes(ReadVideo(fx, first.start_ms, {"10"})), testfx::FrameTimes({first}));
 }
+
+// A frame whose part after the first write block is exactly one block long left the write buffer full
+// but not written: every later write of the file failed, and the next chunk's index entry pointed at
+// data that was never written.
+TEST(ArchiveModule, FrameFillingTheWriteBufferExactlyIsWritten) {
+  ArchiveFixture fx("exact_block");
+  const size_t block = static_cast<size_t>(g_dio_page_size_) * 256;  // IOWorker write block (primary stream, not appliance)
+  const Gop first{Utc("2026-11-26 10:00:00"), 1}, second{Utc("2026-11-26 10:00:01"), 10};
+  const size_t headers = MakeChunk(fx.Channel(), first, 16)->GetHeadersSize();
+  const size_t big = 2 * block - headers;  // chunk headers + frame = 2 blocks
+  {
+    DirectWriter w(fx, "A");
+    w.Push(first, big);
+    w.Push(second);
+  }
+  const auto v = ReadVideo(fx, first.start_ms);
+  EXPECT_TRUE(Intact(v, [&](uint64_t ts) { return ts == first.start_ms ? big : size_t{16}; }));
+  EXPECT_EQ(VideoTimes(v), testfx::FrameTimes({first, second}));
+}
