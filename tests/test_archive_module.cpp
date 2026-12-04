@@ -640,3 +640,23 @@ TEST(ArchiveModule, FrameFillingTheWriteBufferExactlyIsWritten) {
   EXPECT_TRUE(Intact(v, [&](uint64_t ts) { return ts == first.start_ms ? big : size_t{16}; }));
   EXPECT_EQ(VideoTimes(v), testfx::FrameTimes({first, second}));
 }
+
+// More chunks than the index block holds ((g_dio_indexer_size_ - 6) / 32 = 2559) within one file's
+// time: the recording continues in a new file. Every chunk after that used to fail until the next file
+// (up to 10 minutes later).
+TEST(ArchiveModule, FullIndexContinuesInNewFile) {
+  ArchiveFixture fx("index_full");
+  const int capacity = (g_dio_indexer_size_ - 6) / static_cast<int>(sizeof(ArchiveIndexHeader));
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  std::vector<Gop> gops;
+  for (int i = 0; i < capacity + 40; ++i)
+    gops.push_back({t0 + static_cast<uint64_t>(i) * 100, 1});  // 10 one-frame chunks a second
+  {
+    DirectWriter w(fx, "A");
+    for (const auto& g : gops)
+      w.Push(g);
+  }
+  const auto v = VideoTimes(ReadVideo(fx, t0));
+  EXPECT_EQ(v.size(), gops.size());
+  EXPECT_EQ(v, testfx::FrameTimes(gops));
+}

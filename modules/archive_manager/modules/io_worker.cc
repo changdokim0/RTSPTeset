@@ -274,6 +274,13 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
 }
 
 bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffers) {
+  // The index block holds (g_dio_indexer_size_ - 6) / 32 entries. When it is full, continue in a new
+  // file: WriteIndexInfo refused the chunk, and every later one until the next file (up to 10 minutes).
+  if (file_handle_ != InvalidHandle &&
+      write_file_indexer_handle.buffer_pos + static_cast<int>(sizeof(ArchiveIndexHeader)) > g_dio_indexer_size_) {
+    BLAZE_LOG_INFO("[ArchiveL] index of [{}] is full, continue in a new file", write_file_name_.c_str());
+    change_file_ = true;
+  }
   if (!UpdateFileNameByCondition(file_handle_, gop_buffers->GetChunkBeginTime())) {
     BLAZE_LOG_ERROR("[ArchiveL] [{}][{}]{}] UpdateFileNameByCondition error", channel_uuid_, stream_id_, profile_.ToString());
     CallbackWirteStatusIWTAW(session_id_, false, gop_buffers->GetFrameInfos(save_driver_.string()));
