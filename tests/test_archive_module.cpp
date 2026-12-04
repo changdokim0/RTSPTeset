@@ -759,3 +759,34 @@ TEST(ArchiveModule, DeleteDeviceDoesNotStopTheDriveUnderTheManagerLock) {
   del.join();
   am->DeleteCallbackFunction(session);
 }
+
+// When the write queue overflows (disk too slow), the oldest chunks are dropped and reported as failed.
+// A dropped flush marker used to overwrite the next chunk (lost without a report), and the drop cleared
+// the results of chunks already in the write buffer (recorded, but never reported as written).
+TEST(ArchiveModule, QueueOverflowLosesNoChunkSilently) {
+  ArchiveFixture fx("queue_drop");
+  const uint64_t t0 = Utc("2026-11-26 10:00:00");
+  std::vector<Gop> gops;
+  for (int i = 0; i <= IOWORKER_QUEUE_MAX_COUNT + 1; ++i)
+    gops.push_back({t0 + static_cast<uint64_t>(i) * 1000, 10});
+  DirectWriter w(fx, "A");
+  w.Push(gops[0]);                   // in the write buffer, not reported yet
+  w.Worker().Flush(kFlushTypeNone);  // a flush marker, then a full queue behind it
+  for (size_t i = 1; i + 1 < gops.size(); ++i)
+    w.Queue(gops[i]);
+  std::this_thread::sleep_for(std::chrono::milliseconds(IOWORKER_QUEUE_DROP_AGE_MSEC + 200));  // old enough to be dropped
+  w.Queue(gops.back());              // overflow: the marker and the oldest chunk are dropped
+  w.Process();
+  w.Close();
+  const auto recorded = VideoTimes(ReadVideo(fx, t0));
+  std::vector<uint64_t> lost, unreported;
+  for (uint64_t ts : testfx::FrameTimes(gops)) {
+    const bool on_disk = Contains(recorded, ts);
+    if (!on_disk && !w.ReportedFailed(ts))
+      lost.push_back(ts);
+    if (on_disk && !w.ReportedWritten(ts))
+      unreported.push_back(ts);
+  }
+  EXPECT_TRUE(lost.empty()) << lost.size() << " frames lost without a failure report, from " << Fmt(lost.front());
+  EXPECT_TRUE(unreported.empty()) << unreported.size() << " recorded frames never reported as written, from " << Fmt(unreported.front());
+}

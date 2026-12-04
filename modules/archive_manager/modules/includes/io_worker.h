@@ -37,6 +37,7 @@
 #include <functional>
 #include <optional>
 #include <queue>
+#include <deque>
 #include <mutex>
 #include <random>
 #include <shared_mutex>
@@ -125,7 +126,7 @@ class IOWorker {
   FileWriteIndexInfo index_buffer_info_;             // Pass failure time stamp information
   std::shared_ptr<char*> cur_index_data_ = nullptr;  // When all index data is used, then write
   std::filesystem::path save_path_;
-  std::queue<std::shared_ptr<BaseBuffer>> media_buffers;
+  std::deque<std::shared_ptr<BaseBuffer>> media_buffers;  // a deque: QueueCheck puts a dropped flush marker back in front
 
   FileHandle file_handle_ = InvalidHandle;
   std::string write_file_name_;

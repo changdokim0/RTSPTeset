@@ -107,7 +107,7 @@ bool IOWorker::PushVideoChunkBuffer(std::filesystem::path save_driver, std::shar
   {
     std::unique_lock<std::shared_mutex> lock(media_buffer_mtx_);
     media_datas->queued_time = std::chrono::steady_clock::now();
-    media_buffers.push(media_datas);
+    media_buffers.push_back(media_datas);
   }
   QueueCheck();
   //printf("[%s]session[%s]stream[%s]profile[%s] save_driver_[%s]\n", __FUNCTION__, channel_uuid_.c_str(), stream_id_.c_str(), profile_.ToString().c_str(), save_driver_.string().c_str());
@@ -236,7 +236,7 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
         return false;
 
       base_data = media_buffers.front();
-      media_buffers.pop();
+      media_buffers.pop_front();
       auto archive_chunk_buffer = std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data);
       if (base_data && archive_chunk_buffer) {
         auto saving_drive = archive_chunk_buffer->GetSavingDrive();
@@ -995,7 +995,7 @@ void IOWorker::QueueCheck() {
           flush_type = t_buffer->archive_type;
       }
     }
-    media_buffers.pop();
+    media_buffers.pop_front();
 
     if (auto gop_buffers = std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data)) {
       while (true) {
@@ -1010,15 +1010,18 @@ void IOWorker::QueueCheck() {
   }
 
   if (is_flush_buffer) {
-    if (!media_buffers.empty()) {
-      base_data = media_buffers.front();
-      if (std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data)) {
-        auto flush_stream = std::make_shared<StreamBuffer>();
-        flush_stream->archive_type = flush_type;
-        flush_stream->queued_time = base_data->queued_time;
-        media_buffers.front() = flush_stream;
-        BLAZE_LOG_INFO("[ArchiveL] QueueCheck: replaced ArchiveChunkBuffer with StreamBuffer(flush) session[{}], stream[{}], new_front_type[{}]", channel_uuid_, stream_id_.c_str(), flush_type);
-      }
+    // A dropped flush still has to happen (a FileClose ends the file): put it back in front of what is
+    // left. It used to overwrite the next chunk, which was then lost without a failure report.
+    auto front_flush = media_buffers.empty() ? nullptr : std::dynamic_pointer_cast<StreamBuffer>(media_buffers.front());
+    if (front_flush && (front_flush->archive_type == kArchiveTypeFlush || front_flush->archive_type == kArchiveTypeFlushFileClose)) {
+      if (flush_type == kArchiveTypeFlushFileClose)
+        front_flush->archive_type = kArchiveTypeFlushFileClose;
+    } else {
+      auto flush_stream = std::make_shared<StreamBuffer>();
+      flush_stream->archive_type = flush_type;
+      flush_stream->queued_time = (!media_buffers.empty() && media_buffers.front()) ? media_buffers.front()->queued_time : now;
+      media_buffers.push_front(flush_stream);
+      BLAZE_LOG_INFO("[ArchiveL] QueueCheck: dropped flush put back in front, session[{}], stream[{}], type[{}]", channel_uuid_, stream_id_.c_str(), flush_type);
     }
   }
   lock.unlock();
@@ -1048,8 +1051,9 @@ void IOWorker::QueueCheck() {
     }
     //////////////////////////////
 
+    // Only the dropped chunks fail. (index_buffer_info_ holds the chunks already in the write buffer: clearing
+    // it here meant those were written but never reported.)
     CallbackWirteStatusIWTAW(session_id_, false, frameinfos);
-    index_buffer_info_.Clear();
   }
 }
 
@@ -1128,7 +1132,7 @@ void IOWorker::Flush(FlushType flush_type) {
   else
     flush_datas->archive_type = kArchiveTypeFlush;
   flush_datas->queued_time = std::chrono::steady_clock::now();
-  media_buffers.push(flush_datas);
+  media_buffers.push_back(flush_datas);
 }
 
 void IOWorker::ProcessFlush(ArchiveType archive_type) {
