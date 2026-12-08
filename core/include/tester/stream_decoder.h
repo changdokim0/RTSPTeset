@@ -40,6 +40,11 @@ struct YuvFrame {
 };
 using YuvFramePtr = std::shared_ptr<YuvFrame>;
 
+// A D3D11 device with video support on the same adapter as `ui` (or the default adapter), for HW
+// decoding off the UI's device: sharing the UI device makes every decoded surface's GPU->CPU copy
+// wait for the UI thread's rendering / vsync. The caller releases it. nullptr if it cannot be created.
+ID3D11Device* CreateDecodeDevice(ID3D11Device* ui);
+
 class StreamDecoder {
  public:
   StreamDecoder() = default;

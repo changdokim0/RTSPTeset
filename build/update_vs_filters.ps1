@@ -13,7 +13,7 @@ $coreGroups = @{
   'Archive' = @('archive_file', 'archive_reader_session', 'archive_records', 'frame_record', 'archive_analysis')
   'Decode'  = @('frame_decoder', 'gpu_yuv_converter', 'yuv_convert', 'ffmpeg_common')
   'Playback' = @('archive_player', 'stream_decoder', 'onvif_meta')
-  'RTSP'    = @('rtsp_load_test', 'rtsp_session_builder')
+  'RTSP'    = @('rtsp_load_test', 'rtsp_session_builder', 'live_feed', 'live_player')
   'Util'    = @('settings', 'time_util', 'log_buffer', 'text_format', 'hex_util')
 }
 

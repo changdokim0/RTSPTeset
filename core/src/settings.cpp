@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <sstream>
 
 #include "tester/time_util.h"
@@ -15,9 +16,15 @@ class IniFile {
   explicit IniFile(const std::filesystem::path& p) : path_(p.wstring()) {}
 
   std::string Get(const wchar_t* section, const wchar_t* key, const std::string& def) const {
-    std::wstring buf(4096, L'\0');
     std::wstring wdef = Utf8ToWide(def);
-    DWORD n = GetPrivateProfileStringW(section, key, wdef.c_str(), buf.data(), static_cast<DWORD>(buf.size()), path_.c_str());
+    std::wstring buf(4096, L'\0');
+    DWORD n = 0;
+    while (true) {
+      n = GetPrivateProfileStringW(section, key, wdef.c_str(), buf.data(), static_cast<DWORD>(buf.size()), path_.c_str());
+      if (n + 1 < buf.size() || buf.size() >= (1u << 24))
+        break;
+      buf.resize(buf.size() * 4);
+    }
     buf.resize(n);
     return WideToUtf8(buf);
   }
@@ -39,7 +46,31 @@ class IniFile {
   std::wstring path_;
 };
 
+std::string EncodeLines(const std::string& text) {
+  std::string out;
+  for (char c : text) {
+    if (c == '\n')
+      out.push_back('|');
+    else if (c != '\r')
+      out.push_back(c);
+  }
+  return out;
+}
+
+std::string DecodeLines(std::string text) {
+  std::replace(text.begin(), text.end(), '|', '\n');
+  return text;
+}
+
 }  // namespace
+
+bool IsEnvVarName(const std::string& name) {
+  if (name.empty() || (name[0] >= '0' && name[0] <= '9'))
+    return false;
+  return std::all_of(name.begin(), name.end(), [](char c) {
+    return (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_';
+  });
+}
 
 std::vector<std::string> SplitList(const std::string& text, char sep) {
   std::vector<std::string> out;
@@ -89,20 +120,27 @@ bool Settings::Load(const std::filesystem::path& path) {
   archive.max_records = static_cast<uint64_t>(ini.GetInt(L"archive", L"max_records", d.archive.max_records));
   archive.hw_decode = ini.GetInt(L"archive", L"hw_decode", d.archive.hw_decode) != 0;
 
-  rtsp.url_template = ini.Get(L"rtsp", L"url_template", d.rtsp.url_template);
-  rtsp.server_ip = ini.Get(L"rtsp", L"server_ip", d.rtsp.server_ip);
-  rtsp.server_port = static_cast<int>(ini.GetInt(L"rtsp", L"server_port", d.rtsp.server_port));
-  rtsp.device_uuid = ini.Get(L"rtsp", L"device_uuid", d.rtsp.device_uuid);
-  rtsp.device_id_by_index = ini.GetInt(L"rtsp", L"device_id_by_index", d.rtsp.device_id_by_index) != 0;
-  rtsp.session_count = static_cast<int>(ini.GetInt(L"rtsp", L"session_count", d.rtsp.session_count));
-  rtsp.begin_index = static_cast<int>(ini.GetInt(L"rtsp", L"begin_index", d.rtsp.begin_index));
-  int mode = static_cast<int>(ini.GetInt(L"rtsp", L"profile_mode", static_cast<int>(d.rtsp.profile_mode)));
-  rtsp.profile_mode = (mode >= 0 && mode <= 2) ? static_cast<RtspProfileMode>(mode) : d.rtsp.profile_mode;
-  rtsp.csv_path = ini.Get(L"rtsp", L"csv_path", d.rtsp.csv_path);
-  rtsp.csv_url_template = ini.Get(L"rtsp", L"csv_url_template", d.rtsp.csv_url_template);
+  const int url_mode = static_cast<int>(ini.GetInt(L"rtsp", L"url_mode", static_cast<int>(d.rtsp.url_mode)));
+  rtsp.url_mode = (url_mode >= 0 && url_mode <= 1) ? static_cast<RtspUrlMode>(url_mode) : d.rtsp.url_mode;
+  rtsp.urls = DecodeLines(ini.Get(L"rtsp", L"urls", EncodeLines(d.rtsp.urls)));
+  rtsp.uuid_urls = DecodeLines(ini.Get(L"rtsp", L"uuid_urls", EncodeLines(d.rtsp.uuid_urls)));
+  if (rtsp.urls.find("{chUUID}") != std::string::npos) {
+    // Older settings kept one URL list for both modes: a {chUUID} list belongs to UUID list mode.
+    if (rtsp.uuid_urls == d.rtsp.uuid_urls)
+      rtsp.uuid_urls = rtsp.urls;
+    rtsp.urls = d.rtsp.urls;
+  }
+  rtsp.channel_count = static_cast<int>(ini.GetInt(L"rtsp", L"channel_count", d.rtsp.channel_count));
+  rtsp.port_start = static_cast<int>(ini.GetInt(L"rtsp", L"port_start", d.rtsp.port_start));
+  rtsp.port_step = ini.GetInt(L"rtsp", L"port_step", d.rtsp.port_step) != 0;
+  rtsp.device_start = static_cast<int>(ini.GetInt(L"rtsp", L"device_start", d.rtsp.device_start));
+  rtsp.device_step = ini.GetInt(L"rtsp", L"device_step", d.rtsp.device_step) != 0;
+  rtsp.uuids = DecodeLines(ini.Get(L"rtsp", L"uuids", EncodeLines(d.rtsp.uuids)));
   rtsp.timeout_sec = static_cast<int>(ini.GetInt(L"rtsp", L"timeout_sec", d.rtsp.timeout_sec));
   rtsp.user = ini.Get(L"rtsp", L"user", d.rtsp.user);
   rtsp.password_env = ini.Get(L"rtsp", L"password_env", d.rtsp.password_env);
+  if (!IsEnvVarName(rtsp.password_env))
+    rtsp.password_env = d.rtsp.password_env;  // not a variable name (e.g. the password typed in by mistake)
   rtsp.transport = static_cast<int>(ini.GetInt(L"rtsp", L"transport", d.rtsp.transport));
   if (rtsp.transport < 0 || rtsp.transport > 2)
     rtsp.transport = d.rtsp.transport;
@@ -132,16 +170,18 @@ bool Settings::Save(const std::filesystem::path& path) const {
   ok &= ini.SetInt(L"archive", L"max_records", static_cast<int64_t>(archive.max_records));
   ok &= ini.SetInt(L"archive", L"hw_decode", archive.hw_decode ? 1 : 0);
 
-  ok &= ini.Set(L"rtsp", L"url_template", rtsp.url_template);
-  ok &= ini.Set(L"rtsp", L"server_ip", rtsp.server_ip);
-  ok &= ini.SetInt(L"rtsp", L"server_port", rtsp.server_port);
-  ok &= ini.Set(L"rtsp", L"device_uuid", rtsp.device_uuid);
-  ok &= ini.SetInt(L"rtsp", L"device_id_by_index", rtsp.device_id_by_index ? 1 : 0);
-  ok &= ini.SetInt(L"rtsp", L"session_count", rtsp.session_count);
-  ok &= ini.SetInt(L"rtsp", L"begin_index", rtsp.begin_index);
-  ok &= ini.SetInt(L"rtsp", L"profile_mode", static_cast<int>(rtsp.profile_mode));
-  ok &= ini.Set(L"rtsp", L"csv_path", rtsp.csv_path);
-  ok &= ini.Set(L"rtsp", L"csv_url_template", rtsp.csv_url_template);
+  for (const wchar_t* key : {L"url_template", L"server_ip", L"server_port", L"device_uuid", L"device_id_by_index", L"session_count",
+                             L"begin_index", L"profile_mode", L"csv_path", L"csv_url_template"})
+    ini.Remove(L"rtsp", key);
+  ok &= ini.SetInt(L"rtsp", L"url_mode", static_cast<int>(rtsp.url_mode));
+  ok &= ini.Set(L"rtsp", L"urls", EncodeLines(rtsp.urls));
+  ok &= ini.Set(L"rtsp", L"uuid_urls", EncodeLines(rtsp.uuid_urls));
+  ok &= ini.SetInt(L"rtsp", L"channel_count", rtsp.channel_count);
+  ok &= ini.SetInt(L"rtsp", L"port_start", rtsp.port_start);
+  ok &= ini.SetInt(L"rtsp", L"port_step", rtsp.port_step ? 1 : 0);
+  ok &= ini.SetInt(L"rtsp", L"device_start", rtsp.device_start);
+  ok &= ini.SetInt(L"rtsp", L"device_step", rtsp.device_step ? 1 : 0);
+  ok &= ini.Set(L"rtsp", L"uuids", EncodeLines(rtsp.uuids));
   ok &= ini.SetInt(L"rtsp", L"timeout_sec", rtsp.timeout_sec);
   ok &= ini.Set(L"rtsp", L"user", rtsp.user);
   ok &= ini.Set(L"rtsp", L"password_env", rtsp.password_env);

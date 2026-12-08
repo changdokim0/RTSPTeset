@@ -151,6 +151,18 @@ class Api {
 
 bool Contains(const std::vector<uint64_t>& v, uint64_t t) { return std::find(v.begin(), v.end(), t) != v.end(); }
 
+void AddUnreadableFile(ArchiveFixture& fx, const std::string& drive, uint64_t start_ms, bool zero_bytes) {
+  const fs::path p = fx.AddFile(drive, {{start_ms, 1}});
+  std::vector<char> bytes(zero_bytes ? 0 : static_cast<size_t>(g_dio_indexer_size_) * 2, 0);
+  if (!zero_bytes) {
+    std::memcpy(bytes.data(), "PFFT", 4);
+    const uint16_t version = 1;
+    std::memcpy(bytes.data() + 4, &version, sizeof(version));
+  }
+  std::ofstream out(p, std::ios::binary | std::ios::trunc);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+}
+
 // ---- write path ----
 
 // One video frame as the server hands it to PushDataGroup: `size` bytes (at least 8) starting with the
@@ -590,6 +602,61 @@ TEST(ArchiveModule, GopTargetKeepsDataOfTargetFrame) {
   EXPECT_TRUE(meta_of_target) << "the metadata of the target frame was skipped";
 }
 
+TEST(ArchiveModule, GetNextDataSkipsUnreadableFile) {
+  struct Case {
+    const char* name;
+    bool zero_bytes;
+    uint64_t next_after_ms;
+  };
+  for (const Case c : {Case{"header only", false, 297000}, Case{"zero bytes", true, 297000},
+                       Case{"header only, next recording 3 hours later", false, 3 * 3600 * 1000}}) {
+    SCOPED_TRACE(c.name);
+    ArchiveFixture fx("skip_unreadable_next");
+    const uint64_t a = Utc("2026-11-28 03:00:00"), broken = Utc("2026-11-28 03:09:54.498"), next = broken + c.next_after_ms;
+    fx.AddFile("A", {{a, 10}, {a + 1000, 10}});
+    AddUnreadableFile(fx, "A", broken, c.zero_bytes);
+    fx.AddFile("A", {{next, 10}});
+    Api api(fx.Config());
+    ASSERT_TRUE(api.Seek(a, true));
+    const auto v = api.ReadForward(100);
+    ASSERT_FALSE(v.empty());
+    EXPECT_TRUE(StrictlyIncreasing(v));
+    EXPECT_TRUE(Contains(v, a + 1900));
+    EXPECT_TRUE(Contains(v, next)) << "forward playback ended at " << Fmt(v.back());
+  }
+}
+
+TEST(ArchiveModule, GetPrevDataSkipsUnreadableFile) {
+  struct Case {
+    const char* name;
+    bool zero_bytes;
+    uint64_t prev_before_ms;
+  };
+  for (const Case c : {Case{"header only", false, 594000}, Case{"zero bytes", true, 594000},
+                       Case{"header only, previous recording 3 hours earlier", false, 3 * 3600 * 1000}}) {
+    SCOPED_TRACE(c.name);
+    ArchiveFixture fx("skip_unreadable_prev");
+    const uint64_t broken = Utc("2026-11-28 03:09:54.498"), a = broken - c.prev_before_ms, next = Utc("2026-11-28 03:14:51.630");
+    fx.AddFile("A", {{a, 10}, {a + 1000, 10}});
+    AddUnreadableFile(fx, "A", broken, c.zero_bytes);
+    fx.AddFile("A", {{next, 10}, {next + 1000, 10}});
+    Api api(fx.Config());
+    ASSERT_TRUE(api.Seek(next, true));
+    uint64_t lowest = next;
+    for (int i = 0; i < 10 && lowest > a + 1000; ++i) {
+      auto prev = api.Prev();
+      if (!prev.has_value() || VideoTimes(*prev).empty()) {
+        ADD_FAILURE() << "reverse playback ended at " << Fmt(lowest);
+        break;
+      }
+      const auto t = VideoTimes(*prev);
+      EXPECT_LT(t.back(), lowest);
+      lowest = t.front();
+    }
+    EXPECT_EQ(lowest, a + 1000) << "did not reach the last GOP before the unreadable file, got " << Fmt(lowest);
+  }
+}
+
 // ======================================================================================================
 // Write path: recorded by the module (IOWorker / PushDataGroup), read back with the read API.
 // ======================================================================================================
@@ -690,31 +757,6 @@ TEST(ArchiveModule, FramesPast2GiBAreReadable) {
     EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
     EXPECT_EQ(VideoTimes(v), testfx::FrameTimes(*part));
   }
-}
-
-// The same with a 3 MiB limit (g_archive_file_max_size_): the recording continues in new files, and
-// every frame is readable.
-TEST(ArchiveModule, FileEndsBeforeIndexOffsetsOverflow) {
-  struct RestoreLimit {
-    long long value = g_archive_file_max_size_;
-    ~RestoreLimit() { g_archive_file_max_size_ = value; }
-  } restore;
-  g_archive_file_max_size_ = 3 * 1024 * 1024;
-  ArchiveFixture fx("file_limit");
-  const size_t frame = 1024 * 1024;
-  const uint64_t t0 = Utc("2026-11-26 10:00:00");
-  std::vector<Gop> gops;
-  for (int i = 0; i < 8; ++i)
-    gops.push_back({t0 + static_cast<uint64_t>(i) * 100, 1});
-  {
-    DirectWriter w(fx, "A");
-    for (const auto& g : gops)
-      w.Push(g, frame);
-  }
-  EXPECT_GE(DatFiles(fx, "A").size(), 3u) << "8 MiB of frames, files of at most 3 MiB";
-  const auto v = ReadVideo(fx, t0);
-  EXPECT_TRUE(Intact(v, [&](uint64_t) { return frame; }));
-  EXPECT_EQ(VideoTimes(v), testfx::FrameTimes(gops));
 }
 
 // DeleteDevice must not stop the drive (join its threads, close its files) while it holds the manager

@@ -6,6 +6,7 @@
 #include "imgui.h"
 #include "tester/archive_file.h"
 #include "tester/time_util.h"
+#include "widgets/live_view.h"
 #include "widgets/playback_view.h"
 #include "widgets/ui_util.h"
 
@@ -19,9 +20,59 @@ const char kSwPipeline[] = "SW: CPU decode -> CPU YUV->RGB -> texture upload";
 FramePreview::FramePreview() : decoder_(std::make_unique<tester::FrameDecoder>()) {}
 FramePreview::~FramePreview() = default;
 
+void FramePreview::StartLive(std::shared_ptr<tester::LiveFeed> feed, const std::string& source, const std::string& label) {
+  if (!live_) {
+    if (feed)
+      feed->Close();
+    return;
+  }
+  if (playback_)
+    playback_->Deactivate();  // the live picture replaces the playback picture
+  playback_was_active_ = false;
+  source_ = source;
+  live_->Start(std::move(feed), label);
+}
+
+void FramePreview::StopLive() {
+  if (live_)
+    live_->Stop();
+}
+
+std::string FramePreview::Owner() const {
+  if (live_ && live_->Running())
+    return source_;
+  if (playback_ && playback_->Active())
+    return playback_owner_;
+  return record_ ? source_ : std::string();
+}
+
+void FramePreview::Reset() {
+  if (playback_)
+    playback_->Deactivate();
+  playback_was_active_ = false;
+  StopLive();
+  discard_running_ = task_.Busy();
+  pending_.reset();
+  last_job_.reset();
+  source_.clear();
+  record_.reset();
+  payload_text_.clear();
+  payload_pretty_.clear();
+  payload_kind_ = tester::TextKind::Plain;
+  hex_view_.SetData(nullptr, 0);
+  status_.clear();
+  status_kind_ = StatusKind::Info;
+  pipeline_.clear();
+  image_info_.clear();
+  texture_.Release();
+  converter_.Release();
+  showing_gpu_ = false;
+}
+
 void FramePreview::Show(const std::string& source, const std::vector<FrameRecord>& records, size_t index) {
   if (playback_)
     playback_->Deactivate();  // a peeked record replaces the playback picture
+  StopLive();                 // ... and the live picture
   if (index >= records.size())
     return;
   source_ = source;
@@ -142,9 +193,20 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
   if (playback_)
     playback_->Update(device, context);
   hw_mode_ = hw_mode;
+  if (playback_) {
+    const bool playing = playback_->Active();
+    if (playing && !playback_was_active_)
+      StopLive();  // the timeline was used: its picture replaces the live one
+    playback_was_active_ = playing;
+  }
+  if (live_)
+    live_->Update(device, context, hw_mode_);  // every UI frame: pictures are shown when due
 
   if (auto out = task_.TakeIfReady()) {
-    HandleResult(*out, device, context);
+    if (discard_running_)
+      discard_running_ = false;  // decoded for a record that Reset() dropped
+    else
+      HandleResult(*out, device, context);
     // `out` (and its GPU surface reference) is released here, after the GPU copy.
     if (pending_) {
       Job next = std::move(*pending_);
@@ -191,7 +253,9 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
   }
 
   const FrameRecord& r = *record_;
-  if (playback_ && playback_->Active())
+  if (live_ && live_->Active())
+    ImGui::Text("[RTSP live] %s", live_->Label().c_str());
+  else if (playback_ && playback_->Active())
     ImGui::Text("[Timeline playback]");
   else
     ImGui::Text("[%s] #%zu  %s", source_.c_str(), r.index, tester::KindName(r.kind));
@@ -281,8 +345,13 @@ void FramePreview::DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context
 }
 
 void FramePreview::DrawPictureTab() {
-  const bool player_picture = playback_ && playback_->Active();
-  if (player_picture) {
+  const bool live_picture = live_ && live_->Active();
+  const bool player_picture = !live_picture && playback_ && playback_->Active();
+  if (live_picture) {
+    live_->DrawInfo();  // fixed two lines: the picture below must not move as the numbers change
+  } else if (live_ && live_->Running()) {
+    ImGui::TextDisabled("live %s: waiting for the first key frame...", live_->Label().c_str());
+  } else if (player_picture) {
     ImGui::TextDisabled("%s", playback_->PictureInfo().c_str());
   } else if (record_) {
     ImVec4 c = status_kind_ == StatusKind::Error ? ui::ColorError()
@@ -302,7 +371,11 @@ void FramePreview::DrawPictureTab() {
   const float controls_h = playback_ ? playback_->ControlsHeight() : 0.0f;
   const float area_h = std::max(ImGui::GetContentRegionAvail().y - controls_h, 60.0f);
   ImGui::BeginChild("picture_area", ImVec2(0, area_h), ImGuiChildFlags_None, fit_ ? ImGuiWindowFlags_None : ImGuiWindowFlags_HorizontalScrollbar);
-  if (player_picture) {
+  if (live_picture) {
+    live_->DrawPicture(ImGui::GetContentRegionAvail(), fit_);
+  } else if (live_ && live_->Running()) {
+    // nothing to show until the live decoder has its first picture
+  } else if (player_picture) {
     playback_->DrawPicture(ImGui::GetContentRegionAvail(), fit_);
   } else {
     void* tex_id = showing_gpu_ ? static_cast<void*>(converter_.Srv()) : texture_.Id();

@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cstring>
 
+#include <dxgi.h>
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
@@ -18,6 +20,23 @@ namespace {
 using Clock = std::chrono::steady_clock;
 double MsSince(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
 }  // namespace
+
+ID3D11Device* CreateDecodeDevice(ID3D11Device* ui) {
+  IDXGIAdapter* adapter = nullptr;
+  if (ui) {
+    IDXGIDevice* dxgi = nullptr;
+    if (SUCCEEDED(ui->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgi))) && dxgi) {
+      dxgi->GetAdapter(&adapter);
+      dxgi->Release();
+    }
+  }
+  ID3D11Device* device = nullptr;
+  HRESULT hr = D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr,
+                                 D3D11_CREATE_DEVICE_VIDEO_SUPPORT, nullptr, 0, D3D11_SDK_VERSION, &device, nullptr, nullptr);
+  if (adapter)
+    adapter->Release();
+  return SUCCEEDED(hr) ? device : nullptr;
+}
 
 StreamDecoder::~StreamDecoder() {
   Close();

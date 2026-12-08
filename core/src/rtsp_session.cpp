@@ -28,37 +28,86 @@ const char* SessionStateName(SessionState s) {
 }
 
 struct RtspSession::Callbacks {
+  // One call per NAL unit for H.264 / H.265 (see PictureSplitter), per frame for other codecs.
   static void Frame(void* arg, RTP_FRAME_TYPE type, int64_t timestamp, uint8_t* buf, int len, int frame_number) {
     auto* s = static_cast<RtspSession*>(arg);
     if (s->closing_)
       return;
     const double now = s->NowMs();
     const size_t size = len > 0 ? static_cast<size_t>(len) : 0;
-    std::lock_guard<std::mutex> lock(s->mtx_);
-    if (type == FRAME_TYPE_VIDEO) {
-      s->video_.Add(now, timestamp, size, IsKeyFrame(s->stats_.video_codec, buf, size));
-      if (s->first_video_ms_ < 0) {
-        s->first_video_ms_ = now;
-        s->stats_.first_frame_ms = now - s->connect_start_ms_;
+    std::shared_ptr<LiveFeed> feed;
+    std::optional<LiveFrame> done, ended;
+    {
+      std::lock_guard<std::mutex> lock(s->mtx_);
+      if (type == FRAME_TYPE_VIDEO) {
+        const std::string& codec = s->stats_.video_codec;
+        const bool key = IsKeyFrame(codec, buf, size);
+        const bool starts = s->splitter_.StartsPicture(codec, timestamp, buf, size);
+        if (starts) {
+          s->video_.Add(now, timestamp, size, key);
+          ++s->video_frames_this_connection_;
+        } else {
+          s->video_.AddToFrame(size, key);
+        }
+        if (s->first_video_ms_ < 0) {
+          s->first_video_ms_ = now;
+          s->stats_.first_frame_ms = now - s->connect_start_ms_;
+        }
+        s->last_video_ms_ = now;
+        if (frame_number != 0)
+          s->stats_.replay_frame_number = frame_number;
+        if (s->live_feed_ && s->live_feed_->Closed())
+          s->live_feed_.reset();  // the viewer went away
+        if (s->live_feed_) {
+          feed = s->live_feed_;
+          done = s->assembler_.Add(buf, size, timestamp, key, starts, std::chrono::steady_clock::now());
+          if (s->rtp_marker_ && !s->rtp_aggregate_)
+            ended = s->assembler_.End();
+          else if (s->rtp_marker_)
+            s->end_after_packet_ = true;  // more NAL units of this packet follow
+        }
+      } else if (type == FRAME_TYPE_AUDIO) {
+        s->audio_.Add(now, timestamp, size, false);
       }
-      s->last_video_ms_ = now;
-      ++s->video_frames_this_connection_;
-      if (frame_number != 0)
-        s->stats_.replay_frame_number = frame_number;
-    } else if (type == FRAME_TYPE_AUDIO) {
-      s->audio_.Add(now, timestamp, size, false);
     }
+    // Outside the session lock (the feed has its own).
+    if (done)
+      feed->Push(std::move(*done));
+    if (ended)
+      feed->Push(std::move(*ended));
   }
 
+  // Called for every RTP packet (any track), before the frame callbacks of its data.
   static void Rtp(void* arg, const char* track, char* buf, int len) {
     auto* s = static_cast<RtspSession*>(arg);
     if (s->closing_ || len <= 0)
       return;
-    auto h = ParseRtpHeader(reinterpret_cast<const uint8_t*>(buf), static_cast<size_t>(len));
+    const auto* p = reinterpret_cast<const uint8_t*>(buf);
+    const auto n = static_cast<size_t>(len);
+    auto h = ParseRtpHeader(p, n);
     if (!h)
       return;
-    std::lock_guard<std::mutex> lock(s->mtx_);
-    s->tracks_[track ? track : ""].Add(h->sequence);
+    std::shared_ptr<LiveFeed> feed;
+    std::optional<LiveFrame> ended;
+    {
+      std::lock_guard<std::mutex> lock(s->mtx_);
+      s->tracks_[track ? track : ""].Add(h->sequence);
+      if (s->live_feed_) {
+        if (s->end_after_packet_) {
+          s->end_after_packet_ = false;
+          ended = s->assembler_.End();
+          feed = s->live_feed_;
+        }
+        s->rtp_marker_ = h->marker;
+        s->rtp_aggregate_ = false;
+        if (h->marker) {
+          if (const auto offset = RtpPayloadOffset(p, n))
+            s->rtp_aggregate_ = IsAggregationPayload(s->stats_.video_codec, p + *offset, n - *offset);
+        }
+      }
+    }
+    if (ended)
+      feed->Push(std::move(*ended));
   }
 
   static void Close(void* arg, int err, int result) {
@@ -121,6 +170,8 @@ bool RtspSession::Connect() {
       t.Rebase();
     video_.Rebase();
     audio_.Rebase();
+    splitter_.Reset();
+    rtp_marker_ = rtp_aggregate_ = end_after_packet_ = false;
   }
   closing_ = false;
   auto client = std::make_unique<RTSPClient>();
@@ -137,6 +188,9 @@ bool RtspSession::Connect() {
     stats_.audio_codec = client->audioCodec() ? client->audioCodec() : "";
     stats_.width = client->videoWidth();
     stats_.height = client->videoHeight();
+    const uint8_t* extra = client->videoExtraData();
+    extradata_.assign(extra, extra ? extra + client->videoExtraDataSize() : extra);
+    assembler_.Reset(VideoCodecFromName(stats_.video_codec), extradata_);
   }
   int rc;
   if (pb.enabled) {
@@ -171,6 +225,13 @@ void RtspSession::Close() {
   closing_ = true;  // callbacks during TEARDOWN are ignored
   client_->closeURL();
   client_.reset();
+}
+
+void RtspSession::SetLiveFeed(std::shared_ptr<LiveFeed> feed) {
+  std::lock_guard<std::mutex> lock(mtx_);
+  live_feed_ = std::move(feed);
+  assembler_.Reset(VideoCodecFromName(stats_.video_codec), extradata_);
+  end_after_packet_ = false;
 }
 
 RtspSessionStats RtspSession::Snapshot() const {

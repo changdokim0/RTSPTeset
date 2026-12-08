@@ -28,6 +28,7 @@ struct FrameRecord {
   uint32_t packet_size = 0;
   uint64_t timestamp_ms = 0;
   std::shared_ptr<StreamBuffer> buffer;
+  std::shared_ptr<const std::vector<uint8_t>> bytes;
 
   bool IsVideo() const { return kind == RecordKind::Video; }
   bool IsKeyFrame() const { return IsVideo() && frame_type == Pnx::Media::VideoFrameType::I_FRAME; }

@@ -82,12 +82,16 @@ void AppendRecords(const std::vector<std::shared_ptr<StreamBuffer>>& buffers, si
 }
 
 const uint8_t* PayloadData(const FrameRecord& record) {
+  if (record.bytes)
+    return record.bytes->data();
   if (!record.buffer || !record.buffer->buffer)
     return nullptr;
   return record.buffer->buffer->data();
 }
 
 size_t PayloadSize(const FrameRecord& record) {
+  if (record.bytes)
+    return record.bytes->size();
   if (!record.buffer || !record.buffer->buffer)
     return 0;
   return record.buffer->buffer->dataSize();

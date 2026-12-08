@@ -13,7 +13,9 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <vector>
 
+#include "tester/live_feed.h"
 #include "tester/rtsp_probe.h"
 
 class RTSPClient;
@@ -88,6 +90,9 @@ class RtspSession {
   SessionState State() const;
   RtspSessionStats Snapshot() const;
 
+  // Whole pictures of this session go to `feed` (nullptr: none) until it is closed or replaced.
+  void SetLiveFeed(std::shared_ptr<LiveFeed> feed);
+
  private:
   struct Callbacks;  // library callback trampolines (rtsp_session.cpp), keeps the library headers private
   friend struct Callbacks;
@@ -107,6 +112,16 @@ class RtspSession {
   double first_video_ms_ = -1, last_video_ms_ = -1;
   uint64_t video_frames_this_connection_ = 0;
   double disconnect_ms_ = -1;
+  PictureSplitter splitter_;  // video callbacks -> pictures
+  std::vector<uint8_t> extradata_;
+
+  // Live feed (only the session shown in the preview has one). The library calls the RTP callback
+  // of a packet before the frame callbacks of its NAL units, so the marker bit ends a picture at once.
+  std::shared_ptr<LiveFeed> live_feed_;
+  LiveFrameAssembler assembler_;
+  bool rtp_marker_ = false;       // last RTP packet
+  bool rtp_aggregate_ = false;    // last RTP packet holds several NAL units
+  bool end_after_packet_ = false;  // the marker was on an aggregation packet: end at the next packet
 };
 
 }  // namespace tester

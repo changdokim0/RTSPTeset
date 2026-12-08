@@ -20,6 +20,32 @@ std::optional<RtpHeader> ParseRtpHeader(const uint8_t* data, size_t size) {
   return h;
 }
 
+std::optional<size_t> RtpPayloadOffset(const uint8_t* data, size_t size) {
+  if (!ParseRtpHeader(data, size))
+    return std::nullopt;
+  size_t offset = 12 + 4 * static_cast<size_t>(data[0] & 0x0F);  // CSRCs
+  if (data[0] & 0x10) {                                           // header extension
+    if (offset + 4 > size)
+      return std::nullopt;
+    offset += 4 + 4 * static_cast<size_t>((data[offset + 2] << 8) | data[offset + 3]);
+  }
+  if (offset > size)
+    return std::nullopt;
+  return offset;
+}
+
+bool IsAggregationPayload(std::string_view codec, const uint8_t* payload, size_t size) {
+  if (!payload || size == 0)
+    return false;
+  if (codec == "H264") {
+    const int type = payload[0] & 0x1F;
+    return type >= 24 && type <= 27;  // STAP-A/B, MTAP16/24
+  }
+  if (codec == "H265")
+    return ((payload[0] >> 1) & 0x3F) == 48;  // AP
+  return false;
+}
+
 void RtpSequenceTracker::Add(uint16_t sequence) {
   ++received;
   if (!started_) {
@@ -85,12 +111,92 @@ bool IsKeyFrame(std::string_view codec, const uint8_t* data, size_t size) {
   return false;  // unknown codec: no GOP statistics
 }
 
+bool IsParameterSetsOnly(std::string_view codec, const uint8_t* data, size_t size) {
+  if (!data || size == 0)
+    return false;
+  if (codec == "H264")
+    return !ForEachNal(data, size, [](const uint8_t* nal, size_t) {
+      const int type = nal[0] & 0x1F;
+      return type != 7 && type != 8;
+    });
+  if (codec == "H265")
+    return !ForEachNal(data, size, [](const uint8_t* nal, size_t) {
+      const int type = (nal[0] >> 1) & 0x3F;
+      return type < 32 || type > 34;
+    });
+  return false;
+}
+
+namespace {
+
+struct SliceScan {
+  bool slice = false;        // holds a slice of a picture (VCL NAL unit)
+  bool first_slice = false;  // its first slice starts a picture
+};
+
+SliceScan ScanSlices(std::string_view codec, const uint8_t* data, size_t size) {
+  SliceScan r;
+  if (codec == "H264") {
+    ForEachNal(data, size, [&](const uint8_t* nal, size_t n) {
+      const int type = nal[0] & 0x1F;
+      if (type >= 1 && type <= 5) {
+        if (!r.slice)
+          r.first_slice = n >= 2 && (nal[1] & 0x80) != 0;  // first_mb_in_slice ue(v) == 0 is the bit '1'
+        r.slice = true;
+      }
+      return false;
+    });
+  } else if (codec == "H265") {
+    ForEachNal(data, size, [&](const uint8_t* nal, size_t n) {
+      const int type = (nal[0] >> 1) & 0x3F;
+      if (type <= 31) {
+        if (!r.slice)
+          r.first_slice = n >= 3 && (nal[2] & 0x80) != 0;  // first_slice_segment_in_pic_flag
+        r.slice = true;
+      }
+      return false;
+    });
+  }
+  return r;
+}
+
+}  // namespace
+
+bool PictureSplitter::StartsPicture(std::string_view codec, int64_t media_ms, const uint8_t* data, size_t size) {
+  if (codec != "H264" && codec != "H265") {
+    open_ = true;
+    media_ms_ = media_ms;
+    return true;
+  }
+  const SliceScan s = ScanSlices(codec, data, size);
+  if (!open_ || media_ms != media_ms_) {
+    open_ = true;
+    media_ms_ = media_ms;
+    has_slice_ = s.slice;
+    return true;
+  }
+  if (s.slice && s.first_slice && has_slice_)
+    return true;  // same timestamp, but the next picture
+  has_slice_ = has_slice_ || s.slice;
+  return false;
+}
+
+void FrameProbe::Rebase() {
+  have_prev_ = false;
+  last_key_arrival_ = -1;
+  frames_since_key_ = 0;
+  RestartWindow();
+}
+
+void FrameProbe::RestartWindow() {
+  pictures_.clear();
+  have_aligned_ = false;
+}
+
 void FrameProbe::Add(double arrival_ms, int64_t media_ms, size_t bytes, bool key) {
   ++s_.frames;
   s_.bytes += bytes;
-  if (!have_prev_) {
-    window_start_ = arrival_ms;
-  } else {
+  if (have_prev_) {
     const int64_t media_delta = media_ms - s_.last_media_ms;
     if (media_delta < 0)
       ++s_.ts_backwards;
@@ -100,29 +206,87 @@ void FrameProbe::Add(double arrival_ms, int64_t media_ms, size_t bytes, bool key
       const double d = (arrival_ms - prev_arrival_) - static_cast<double>(media_delta);
       s_.jitter_ms += (std::abs(d) - s_.jitter_ms) / 16.0;
     }
+    // A clock that went back (RTP timestamp wrap, new stream) or jumped further than a window cannot
+    // be measured across. A shorter jump stays in the window: those pictures are missing.
+    if (media_delta < 0 || media_delta > kMaxRateWindowMs)
+      RestartWindow();
   }
-  if (key) {
-    ++s_.key_frames;
-    if (last_key_arrival_ >= 0) {
-      s_.key_interval_ms = arrival_ms - last_key_arrival_;
-      s_.gop_frames = frames_since_key_;
-    }
-    last_key_arrival_ = arrival_ms;
-    frames_since_key_ = 0;
-  }
-  ++frames_since_key_;
-  ++window_frames_;
-  window_bytes_ += bytes;
-  const double window = arrival_ms - window_start_;
-  if (window >= 1000.0) {
-    s_.fps = static_cast<double>(window_frames_) * 1000.0 / window;
-    s_.mbps = static_cast<double>(window_bytes_) * 8.0 / 1000.0 / window;  // bits/ms / 1000 = Mbit/s
-    window_start_ = arrival_ms;
-    window_frames_ = window_bytes_ = 0;
-  }
+  while (!pictures_.empty() && pictures_.front().media_ms < media_ms - kMaxRateWindowMs)
+    pictures_.pop_front();
+  pictures_.push_back({media_ms, bytes, false});
+  cur_arrival_ = arrival_ms;
   s_.last_media_ms = media_ms;
   prev_arrival_ = arrival_ms;
   have_prev_ = true;
+
+  if (key)
+    MarkKey(arrival_ms, false);
+  else
+    ++frames_since_key_;
+  // Whole-GOP rates are kept until the next key frame, unless that is too far away.
+  if (!have_aligned_ || media_ms - aligned_end_ms_ > kMaxRateWindowMs)
+    UpdateSlidingRates();
+}
+
+void FrameProbe::AddToFrame(size_t bytes, bool key) {
+  if (!have_prev_ || pictures_.empty())
+    return;
+  s_.bytes += bytes;
+  pictures_.back().bytes += bytes;
+  if (key && !pictures_.back().key)
+    MarkKey(cur_arrival_, true);
+}
+
+void FrameProbe::MarkKey(double arrival_ms, bool counted) {
+  ++s_.key_frames;
+  // `counted`: the picture was already counted in the previous GOP (its key data came later).
+  const uint64_t previous_gop = counted && frames_since_key_ > 0 ? frames_since_key_ - 1 : frames_since_key_;
+  if (last_key_arrival_ >= 0) {
+    s_.key_interval_ms = arrival_ms - last_key_arrival_;
+    s_.gop_frames = previous_gop;
+  }
+  last_key_arrival_ = arrival_ms;
+  frames_since_key_ = 1;
+  pictures_.back().key = true;
+  UpdateAlignedRates();
+}
+
+void FrameProbe::SetRates(size_t first, int64_t end_ms) {
+  const int64_t span = end_ms - pictures_[first].media_ms;
+  if (span <= 0)
+    return;
+  uint64_t count = 0, bytes = 0;
+  for (size_t i = first; i + 1 < pictures_.size(); ++i) {  // the current picture is not complete yet
+    ++count;
+    bytes += pictures_[i].bytes;
+  }
+  s_.fps = static_cast<double>(count) * 1000.0 / static_cast<double>(span);
+  s_.mbps = static_cast<double>(bytes) * 8.0 / 1000.0 / static_cast<double>(span);  // bits/ms / 1000 = Mbit/s
+  s_.rate_window_ms = static_cast<double>(span);
+}
+
+void FrameProbe::UpdateAlignedRates() {
+  // From the newest earlier key frame that is at least kMinRateWindowMs back, up to this one.
+  const int64_t end = pictures_.back().media_ms;
+  for (size_t i = pictures_.size() - 1; i-- > 0;) {
+    if (!pictures_[i].key || end - pictures_[i].media_ms < kMinRateWindowMs)
+      continue;
+    if (end - pictures_[i].media_ms > kMaxRateWindowMs)
+      return;  // GOP longer than a window: the sliding rates stay
+    SetRates(i, end);
+    have_aligned_ = true;
+    aligned_end_ms_ = end;
+    return;
+  }
+}
+
+void FrameProbe::UpdateSlidingRates() {
+  const int64_t end = pictures_.back().media_ms;
+  size_t first = 0;
+  while (first + 1 < pictures_.size() && pictures_[first].media_ms < end - kMinRateWindowMs)
+    ++first;
+  if (end - pictures_[first].media_ms >= kFirstRateMs)
+    SetRates(first, end);
 }
 
 FrameStreamStats FrameProbe::StatsAt(double now_ms) const {

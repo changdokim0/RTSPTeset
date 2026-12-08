@@ -203,6 +203,16 @@ std::vector<RtspSessionStats> RtspLoadTest::Snapshot() const {
   return out;
 }
 
+bool RtspLoadTest::SetLiveFeed(int id, const std::shared_ptr<LiveFeed>& feed) {
+  bool found = false;
+  for (const auto& slot : impl_->slots) {
+    const bool match = slot->session->Config().id == id;
+    slot->session->SetLiveFeed(match ? feed : nullptr);
+    found = found || match;
+  }
+  return found;
+}
+
 std::vector<RtspLoadSample> RtspLoadTest::History() const {
   std::lock_guard<std::mutex> lock(impl_->history_mtx);
   return impl_->history;
@@ -287,32 +297,6 @@ std::string StripCredentials(const std::string& url) {
   if (!FindUserInfo(url, begin, at))
     return url;
   return url.substr(0, begin) + url.substr(at + 1);
-}
-
-std::vector<std::pair<std::string, std::string>> ParseHostCsv(std::istream& in) {
-  std::vector<std::pair<std::string, std::string>> out;
-  std::string line;
-  auto trim = [](std::string s) {
-    size_t b = s.find_first_not_of(" \t\r\n");
-    size_t e = s.find_last_not_of(" \t\r\n");
-    return b == std::string::npos ? std::string() : s.substr(b, e - b + 1);
-  };
-  while (std::getline(in, line)) {
-    line = trim(line);
-    if (line.empty() || line[0] == '#')
-      continue;
-    std::istringstream ss(line);
-    std::string ip, port;
-    if (std::getline(ss, ip, ',') && std::getline(ss, port, ',')) {
-      ip = trim(ip);
-      port = trim(port);
-      if (!ip.empty() && !port.empty())
-        out.emplace_back(ip, port);
-    } else if (!ip.empty()) {
-      out.emplace_back(trim(ip), "554");
-    }
-  }
-  return out;
 }
 
 }  // namespace tester

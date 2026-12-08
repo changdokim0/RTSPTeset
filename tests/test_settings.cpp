@@ -27,11 +27,16 @@ TEST(Settings, RoundTrip) {
   a.archive.profile = 2;
   a.archive.gap_threshold_ms = 2500;
   a.archive.hw_decode = false;
-  a.rtsp.server_ip = "10.1.2.3";
-  a.rtsp.server_port = 8554;
-  a.rtsp.session_count = 64;
-  a.rtsp.profile_mode = RtspProfileMode::Both;
-  a.rtsp.url_template = "rtsp://{ip}:{port}/x/{device}";
+  a.rtsp.url_mode = RtspUrlMode::UuidList;
+  a.rtsp.urls = "rtsp://10.1.2.3:{port}/device/{device}/profile/primary";
+  a.rtsp.uuid_urls = "rtsp://10.1.2.3:8000/{chUUID}/primary\nrtsp://10.1.2.3:8000/{chUUID}/secondary";
+  a.rtsp.channel_count = 64;
+  a.rtsp.port_start = 8554;
+  a.rtsp.port_step = true;
+  a.rtsp.device_start = 9;
+  a.rtsp.device_step = false;
+  for (int i = 0; i < 300; ++i)
+    a.rtsp.uuids += "a8801fb1-e1b9-4c65-9f62-60566fd5fd80\n";
   ASSERT_TRUE(a.Save(path));
 
   Settings b;
@@ -42,18 +47,56 @@ TEST(Settings, RoundTrip) {
   EXPECT_EQ(b.archive.profile, 2);
   EXPECT_EQ(b.archive.gap_threshold_ms, 2500u);
   EXPECT_FALSE(b.archive.hw_decode);
-  EXPECT_EQ(b.rtsp.server_ip, "10.1.2.3");
-  EXPECT_EQ(b.rtsp.server_port, 8554);
-  EXPECT_EQ(b.rtsp.session_count, 64);
-  EXPECT_EQ(b.rtsp.profile_mode, RtspProfileMode::Both);
-  EXPECT_EQ(b.rtsp.url_template, a.rtsp.url_template);
+  EXPECT_EQ(b.rtsp.url_mode, RtspUrlMode::UuidList);
+  EXPECT_EQ(b.rtsp.urls, a.rtsp.urls);
+  EXPECT_EQ(b.rtsp.uuid_urls, a.rtsp.uuid_urls);
+  EXPECT_EQ(b.rtsp.channel_count, 64);
+  EXPECT_EQ(b.rtsp.port_start, 8554);
+  EXPECT_TRUE(b.rtsp.port_step);
+  EXPECT_EQ(b.rtsp.device_start, 9);
+  EXPECT_FALSE(b.rtsp.device_step);
+  EXPECT_EQ(b.rtsp.uuids, a.rtsp.uuids);
   std::filesystem::remove(path);
 }
 
 TEST(Settings, MissingFileKeepsDefaults) {
   Settings s;
   EXPECT_FALSE(s.Load(std::filesystem::temp_directory_path() / L"does_not_exist_rtsp_tester.ini"));
-  EXPECT_EQ(s.rtsp.server_port, 8000);
+  EXPECT_EQ(s.rtsp.port_start, 30000);
+  EXPECT_EQ(s.rtsp.urls, kNumberedUrlExample);
+  EXPECT_EQ(s.rtsp.uuid_urls, kUuidUrlExample);
+}
+
+TEST(Settings, EnvVarName) {
+  EXPECT_TRUE(IsEnvVarName("RTSP_TESTER_PASSWORD"));
+  EXPECT_TRUE(IsEnvVarName("_pw2"));
+  EXPECT_FALSE(IsEnvVarName(""));
+  EXPECT_FALSE(IsEnvVarName("2PW"));
+  EXPECT_FALSE(IsEnvVarName("123abc[[["));
+  EXPECT_FALSE(IsEnvVarName("MY PW"));
+}
+
+TEST(Settings, PasswordInTheEnvVarFieldIsNotKept) {
+  auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_password_env.ini";
+  std::filesystem::remove(path);
+  ASSERT_TRUE(WritePrivateProfileStringW(L"rtsp", L"password_env", L"123abc[[[", path.wstring().c_str()));
+  Settings s;
+  ASSERT_TRUE(s.Load(path));
+  EXPECT_EQ(s.rtsp.password_env, "RTSP_TESTER_PASSWORD");
+  std::filesystem::remove(path);
+}
+
+TEST(Settings, OldSharedUuidUrlListMovesToUuidMode) {
+  // Before each mode had its own list, a {chUUID} URL was saved under "urls".
+  auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_old_urls.ini";
+  std::filesystem::remove(path);
+  ASSERT_TRUE(WritePrivateProfileStringW(L"rtsp", L"urls", L"rtsp://{user}:{password}@10.1.2.3:8000/{chUUID}/primary",
+                                         path.wstring().c_str()));
+  Settings s;
+  ASSERT_TRUE(s.Load(path));
+  EXPECT_EQ(s.rtsp.urls, kNumberedUrlExample);
+  EXPECT_EQ(s.rtsp.uuid_urls, "rtsp://{user}:{password}@10.1.2.3:8000/{chUUID}/primary");
+  std::filesystem::remove(path);
 }
 
 TEST(Settings, DetectArchiveDrivesSkipsSystemAndNonFixed) {

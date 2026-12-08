@@ -2,6 +2,7 @@
 
 #include <Windows.h>
 
+#include <algorithm>
 #include <chrono>
 #include <string>
 
@@ -21,13 +22,15 @@ App::App(ID3D11Device* device, ID3D11DeviceContext* context) {
   ctx_.settings_path = tester::Settings::DefaultPath();
   ctx_.settings.Load(ctx_.settings_path);
   ctx_.log = tester::InstallLogBuffer();
-  ctx_.preview.SetPlayback(&ctx_.playback);
+  ctx_.preview.SetLive(&ctx_.live);
 
   // ---- Register test panels here ----
   auto file_panel = std::make_unique<ArchiveFilePanel>();
   file_panel_ = file_panel.get();
   panels_.push_back(std::move(file_panel));
-  panels_.push_back(std::make_unique<ArchiveReaderPanel>());
+  auto reader_panel = std::make_unique<ArchiveReaderPanel>();
+  ctx_.preview.SetPlayback(&ctx_.playback, reader_panel->Name());  // the timeline plays the reader's channel
+  panels_.push_back(std::move(reader_panel));
   panels_.push_back(std::make_unique<RtspPanel>());
   panels_.push_back(std::make_unique<LogPanel>());
 }
@@ -37,6 +40,32 @@ App::~App() {
   panels_.clear();                  // stops running RTSP sessions / waits for worker jobs
   ctx_.playback.Shutdown();         // player thread uses ArchiveManager: stop it first
   tester::ShutdownArchiveManager();  // joins ArchiveManager's worker threads (if it was used)
+}
+
+void App::ResetPreviewWhenOwnerLeaves() {
+  // On screen: the window was submitted this frame and is neither a docked tab behind another
+  // one nor collapsed (both skip their items).
+  auto on_screen = [](const char* name) {
+    const ImGuiWindow* w = ImGui::FindWindowByName(name);
+    return w && w->Active && !w->SkipItems;
+  };
+  std::vector<std::string> shown;
+  for (const auto& p : panels_)
+    if (p->visible && on_screen(p->Name()))
+      shown.push_back(p->Name());
+
+  auto contains = [](const std::vector<std::string>& v, const std::string& s) { return std::find(v.begin(), v.end(), s) != v.end(); };
+  const std::string owner = ctx_.preview.Owner();
+  if (!owner.empty() && contains(shown_panels_, owner) && !contains(shown, owner)) {
+    // The Frame Preview docked as a tab next to its owner hides the owner while it is looked at:
+    // that is not leaving.
+    const ImGuiWindow* ow = ImGui::FindWindowByName(owner.c_str());
+    const ImGuiWindow* pw = ImGui::FindWindowByName("Frame Preview");
+    const bool preview_in_its_place = ow && pw && ow->DockNode && ow->DockNode == pw->DockNode;
+    if (!preview_in_its_place)
+      ctx_.preview.Reset();
+  }
+  shown_panels_ = std::move(shown);
 }
 
 void App::BuildDefaultLayout(unsigned int dockspace_id) {
@@ -159,6 +188,7 @@ void App::Frame(bool& quit) {
     if (p->visible)
       timed(p->Name(), [&] { p->Draw(ctx_); });
   }
+  ResetPreviewWhenOwnerLeaves();  // before the preview is drawn, so it is empty this frame
   if (show_preview_)
     timed("Frame Preview", [&] { ctx_.preview.DrawWindow(ctx_.device, ctx_.context, ctx_.settings.archive.hw_decode, &show_preview_); });
   if (selftest)

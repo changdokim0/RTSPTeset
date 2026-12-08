@@ -9,6 +9,7 @@
 #include "tester/log_buffer.h"
 #include "tester/settings.h"
 #include "widgets/frame_preview.h"
+#include "widgets/live_view.h"
 #include "widgets/playback_view.h"
 
 struct AppContext {
@@ -18,6 +19,7 @@ struct AppContext {
   std::filesystem::path settings_path;
   std::shared_ptr<tester::LogBuffer> log;
   PlaybackView playback;  // timeline / player for the Archive Reader channel (drawn inside the preview)
+  LiveView live;          // live picture of an RTSP session (drawn inside the preview)
   FramePreview preview;   // single preview window fed by whichever panel selected a frame
 
   void SaveSettings() const { settings.Save(settings_path); }

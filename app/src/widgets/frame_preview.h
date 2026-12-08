@@ -18,6 +18,7 @@
 #include "tester/frame_decoder.h"
 #include "tester/frame_record.h"
 #include "tester/gpu_yuv_converter.h"
+#include "tester/live_feed.h"
 #include "tester/text_format.h"
 
 class FramePreview {
@@ -27,10 +28,24 @@ class FramePreview {
 
   // `source` names who asked (e.g. "Archive File"). Records are copied (buffers are shared_ptr).
   void Show(const std::string& source, const std::vector<tester::FrameRecord>& records, size_t index);
+  const std::string& Source() const { return source_; }
   // Draws the "Frame Preview" window. `hw_mode` is the persisted HW/SW choice.
   void DrawWindow(ID3D11Device* device, ID3D11DeviceContext* context, bool& hw_mode, bool* open);
-  // Timeline / player drawn under the picture (owned by AppContext).
-  void SetPlayback(class PlaybackView* playback) { playback_ = playback; }
+  // Timeline / player drawn under the picture (owned by AppContext); `owner` is the panel it belongs to.
+  void SetPlayback(class PlaybackView* playback, std::string owner) {
+    playback_ = playback;
+    playback_owner_ = std::move(owner);
+  }
+  // Panel the shown picture / record came from; empty when nothing is shown.
+  std::string Owner() const;
+  // Back to the empty state (e.g. its owner panel left the screen): stops the live picture, pauses
+  // the timeline picture, drops the record, its picture and a decode that is still running.
+  void Reset();
+  // Live picture of an RTSP session (owned by AppContext). It is shown until another record is
+  // shown, the timeline plays, or StopLive().
+  void SetLive(class LiveView* live) { live_ = live; }
+  void StartLive(std::shared_ptr<tester::LiveFeed> feed, const std::string& source, const std::string& label);
+  void StopLive();
 
  private:
   struct Job {
@@ -58,6 +73,7 @@ class FramePreview {
   AsyncTask<Output> task_;                         // declared after decoder_: destroyed (joined) first
   std::optional<Job> pending_;                     // newest request while a decode is running
   std::optional<Job> last_job_;                    // re-run when the HW/SW mode changes
+  bool discard_running_ = false;                   // Reset() while decoding: drop that result
 
   GpuTexture texture_;                 // SW result
   tester::GpuYuvConverter converter_;  // HW result
@@ -80,5 +96,8 @@ class FramePreview {
   std::string image_info_;
   bool fit_ = true;
   class PlaybackView* playback_ = nullptr;
+  std::string playback_owner_;
+  class LiveView* live_ = nullptr;
+  bool playback_was_active_ = false;  // the timeline taking over stops the live picture
   void DrawPictureTab();
 };

@@ -148,6 +148,12 @@
     <ClCompile Include="src\stream_decoder.cpp">
       <Filter>Playback</Filter>
     </ClCompile>
+    <ClCompile Include="src\live_feed.cpp">
+      <Filter>RTSP</Filter>
+    </ClCompile>
+    <ClCompile Include="src\live_player.cpp">
+      <Filter>RTSP</Filter>
+    </ClCompile>
     <ClCompile Include="src\rtsp_load_test.cpp">
       <Filter>RTSP</Filter>
     </ClCompile>
@@ -281,6 +287,12 @@
     </ClInclude>
     <ClInclude Include="include\tester\stream_decoder.h">
       <Filter>Playback</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\live_feed.h">
+      <Filter>RTSP</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\live_player.h">
+      <Filter>RTSP</Filter>
     </ClInclude>
     <ClInclude Include="include\tester\rtsp_load_test.h">
       <Filter>RTSP</Filter>

@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 
 #include "imgui.h"
 #include "tester/rtsp_session_builder.h"
@@ -11,6 +12,7 @@
 
 namespace {
 const wchar_t kCsvFilter[] = L"CSV (*.csv;*.txt)\0*.csv;*.txt\0All files (*.*)\0*.*\0";
+const wchar_t kLogFilter[] = L"Log (*.log;*.txt)\0*.log;*.txt\0All files (*.*)\0*.*\0";
 const wchar_t kCsvSaveFilter[] = L"CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0";
 constexpr auto kRefresh = std::chrono::milliseconds(250);
 
@@ -26,34 +28,40 @@ RtspPanel::RtspPanel() : test_(std::make_shared<tester::RtspLoadTest>()) {}
 
 RtspPanel::~RtspPanel() = default;  // stop_task_ waits, then test_ destructor stops sessions
 
+void RtspPanel::SavePassword(const tester::RtspSettings& s) {
+  if (password_input_.empty())
+    return;
+  if (tester::SavePasswordToEnv(s.password_env, password_input_)) {
+    message_ = "password saved to user env var " + s.password_env;
+    message_ok_ = true;
+  } else {
+    message_ = "could not save the password: the env var name is not valid";  // the name may be a mistyped password
+    message_ok_ = false;
+  }
+  password_input_.clear();
+}
+
 void RtspPanel::Start(AppContext& ctx) {
   auto& s = ctx.settings.rtsp;
+  SavePassword(s);  // typed but not committed yet (Start clicked straight from the field)
   if (std::string err = tester::ValidateRtspSettings(s); !err.empty()) {
     message_ = err;
     message_ok_ = false;
     return;
   }
   const std::string password = tester::ReadPasswordFromEnv(s.password_env);
-  std::vector<tester::RtspSessionConfig> sessions;
-  if (mode_ == 0) {
-    sessions = tester::BuildTemplateSessions(s, password);
-  } else {
-    std::ifstream in(std::filesystem::path(tester::Utf8ToWide(s.csv_path)));
-    if (!in) {
-      message_ = "cannot open CSV: " + s.csv_path;
-      message_ok_ = false;
-      return;
-    }
-    sessions = tester::BuildCsvSessions(s, tester::ParseHostCsv(in), password);
-  }
+  const std::vector<tester::RtspSessionConfig> sessions = tester::BuildSessions(s, password);
   if (sessions.empty()) {
     message_ = "no sessions to start";
     message_ok_ = false;
     return;
   }
   ctx.SaveSettings();
+  ctx.preview.StopLive();  // its session is replaced
   test_->Start(sessions, tester::LoadOptionsFrom(s));
   last_refresh_ = {};
+  selected_id_ = -1;
+  selection_changed_ = false;
   message_ = "started " + std::to_string(sessions.size()) + " session(s)";
   message_ok_ = true;
 }
@@ -74,6 +82,10 @@ void RtspPanel::Draw(AppContext& ctx) {
   DrawSettings(ctx, running || stopping);
   DrawRunBar(ctx, running, stopping);
 
+  if (!stopping && selection_changed_) {
+    selection_changed_ = false;
+    StartLive(ctx);
+  }
   if (!stopping && std::chrono::steady_clock::now() - last_refresh_ >= kRefresh) {
     stats_ = test_->Snapshot();
     history_ = test_->History();
@@ -89,64 +101,108 @@ void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
   ui::DisabledScope d(locked);
 
   if (ImGui::CollapsingHeader("Sessions", ImGuiTreeNodeFlags_DefaultOpen)) {
-    ImGui::RadioButton("URL template", &mode_, 0);
+    int url_mode = static_cast<int>(s.url_mode);
+    ImGui::RadioButton("Numbered", &url_mode, 0);
     ImGui::SameLine();
-    ImGui::RadioButton("CSV host list", &mode_, 1);
-    if (mode_ == 0) {
-      ImGui::SetNextItemWidth(-140);
-      ImGui::InputText("URL template", &s.url_template);
-      ui::HelpMarker("Placeholders: {ip} {port} {device} {profile} {index} {user} {password}\n"
-                     "e.g. rtsp://{ip}:{port}/{device}/{profile}\n"
-                     "     rtsp://{user}:{password}@{ip}:554/0/recording/backup.smp  (with Playback below)");
-      ImGui::SetNextItemWidth(140);
-      ImGui::InputText("Server IP", &s.server_ip);
+    ImGui::RadioButton("UUID list", &url_mode, 1);
+    s.url_mode = static_cast<tester::RtspUrlMode>(url_mode);
+    const bool numbered = s.url_mode == tester::RtspUrlMode::Numbered;
+
+    // Each mode keeps its own URL list.
+    std::string& urls = s.ActiveUrls();
+    ImGui::TextUnformatted("URLs (one per line)");
+    ui::HelpMarker(numbered ? "Placeholders: {port} {device} {index} {user} {password}\n"
+                              "e.g. rtsp://127.0.0.1:{port}/device/{device}/profile/primary"
+                            : "Placeholders: {chUUID} {index} {user} {password}\n"
+                              "e.g. rtsp://{user}:{password}@55.101.66.163:8000/{chUUID}/primary\n"
+                              "{user}:{password}@ is dropped while the password env var is not set.");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Use example"))
+      urls = tester::RtspUrlExample(s.url_mode);
+    ImGui::InputTextMultiline(numbered ? "##urls" : "##uuid_urls", &urls, ImVec2(-1, ImGui::GetTextLineHeight() * 4));
+
+    if (numbered) {
+      ImGui::SetNextItemWidth(90);
+      ImGui::InputInt("Channels", &s.channel_count, 0);
+      s.channel_count = std::clamp(s.channel_count, 1, 4096);
       ImGui::SameLine();
       ImGui::SetNextItemWidth(90);
-      ImGui::InputInt("Port", &s.server_port, 0);
+      ImGui::InputInt("{port} start", &s.port_start, 0);
       ImGui::SameLine();
-      ImGui::Checkbox("{device} = index", &s.device_id_by_index);
-      if (!s.device_id_by_index) {
-        ImGui::SameLine();
-        ImGui::SetNextItemWidth(300);
-        ImGui::InputTextWithHint("Device UUID", "uuid", &s.device_uuid);
-      }
-      ImGui::SetNextItemWidth(90);
-      ImGui::InputInt("Sessions", &s.session_count, 0);
-      s.session_count = std::clamp(s.session_count, 1, 4096);
+      ImGui::Checkbox("+1 per channel##port", &s.port_step);
       ImGui::SameLine();
       ImGui::SetNextItemWidth(90);
-      ImGui::InputInt("Begin index", &s.begin_index, 0);
+      ImGui::InputInt("{device} start", &s.device_start, 0);
       ImGui::SameLine();
-      int pm = static_cast<int>(s.profile_mode);
-      ImGui::SetNextItemWidth(150);
-      const char* modes[] = {"primary", "secondary", "primary + secondary"};
-      if (ImGui::Combo("Profiles", &pm, modes, 3))
-        s.profile_mode = static_cast<tester::RtspProfileMode>(pm);
+      ImGui::Checkbox("+1 per channel##device", &s.device_step);
     } else {
-      if (ImGui::Button("Browse...")) {
-        std::string p = ui::OpenFileDialog(kCsvFilter, "");
-        if (!p.empty())
-          s.csv_path = p;
-      }
+      auto load = [&](const wchar_t* filter, std::vector<std::string> (*parse)(const std::string&)) {
+        const std::string p = ui::OpenFileDialog(filter, "");
+        if (p.empty())
+          return;
+        std::ifstream in(std::filesystem::path(tester::Utf8ToWide(p)), std::ios::binary);
+        if (!in) {
+          message_ = "cannot open: " + p;
+          message_ok_ = false;
+          return;
+        }
+        std::ostringstream text;
+        text << in.rdbuf();
+        const auto uuids = parse(text.str());
+        if (uuids.empty()) {
+          message_ = "no channel UUIDs in " + p;
+          message_ok_ = false;
+          return;
+        }
+        std::string list;
+        for (const auto& u : uuids)
+          list += u + "\n";
+        s.uuids = list;
+        message_ = "loaded " + std::to_string(uuids.size()) + " UUID(s) from " + p;
+        message_ok_ = true;
+      };
+      ImGui::TextUnformatted("Channel UUIDs (one per line)");
       ImGui::SameLine();
-      ImGui::SetNextItemWidth(-140);
-      ImGui::InputTextWithHint("CSV file", "lines of: ip,port", &s.csv_path);
-      ImGui::SetNextItemWidth(-140);
-      ImGui::InputText("URL template##csv", &s.csv_url_template);
-      ui::HelpMarker("Placeholders: {ip} {port} {user} {password} {index}");
+      if (ImGui::SmallButton("Load CSV..."))
+        load(kCsvFilter, tester::ParseUuids);
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Load Blaze log..."))
+        load(kLogFilter, tester::ParseLogChannelUuids);
+      ImGui::InputTextMultiline("##uuids", &s.uuids, ImVec2(-1, ImGui::GetTextLineHeight() * 6));
     }
+
+    const size_t lines = tester::ParseUrlLines(urls).size();
+    const size_t channels = numbered ? static_cast<size_t>(s.channel_count) : tester::ParseUuids(s.uuids).size();
+    ImGui::TextDisabled("%zu channel(s) x %zu URL(s) = %zu session(s)", channels, lines, channels * lines);
+    const bool password_set = !tester::ReadPasswordFromEnv(s.password_env).empty();
+    for (const auto& c : tester::BuildSessions(s, tester::ReadPasswordFromEnv(s.password_env), 3))
+      ImGui::TextDisabled("  %s", c.display_url.c_str());
     ImGui::SetNextItemWidth(120);
     ImGui::InputText("User", &s.user);
     ImGui::SameLine();
-    ImGui::SetNextItemWidth(220);
-    ImGui::InputText("Password env var", &s.password_env);
+    ImGui::SetNextItemWidth(160);
+    ImGui::InputTextWithHint("Password", password_set ? "saved - type to replace" : "not set", &password_input_,
+                             ImGuiInputTextFlags_Password);
+    if (ImGui::IsItemDeactivatedAfterEdit())
+      SavePassword(s);
     ImGui::SameLine();
-    if (!tester::ReadPasswordFromEnv(s.password_env).empty())
-      ImGui::TextColored(ui::ColorOk(), "(set)");
-    else
-      ImGui::TextColored(ui::ColorDim(), "(not set - URLs without credentials)");
-    ui::HelpMarker("The password is never stored in settings.ini or shown on screen.\n"
-                   "Set it before starting the tester, e.g.  setx RTSP_TESTER_PASSWORD <password>");
+    if (password_set) {
+      ImGui::TextColored(ui::ColorOk(), "(saved)");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Clear##password"))
+        tester::SavePasswordToEnv(s.password_env, "");
+    } else {
+      ImGui::TextColored(ui::ColorDim(), "({user}:{password}@ is removed from URLs)");
+    }
+    ImGui::SetNextItemWidth(220);
+    ImGui::InputText("Stored in user env var", &s.password_env);
+    if (!tester::IsEnvVarName(s.password_env)) {
+      ImGui::SameLine();
+      ImGui::TextColored(ui::ColorError(), "(not a variable name)");
+    }
+    ui::HelpMarker("The password is saved as this user environment variable (HKCU\\Environment, like setx),\n"
+                   "never in settings.ini, and is not shown on screen. setx RTSP_TESTER_PASSWORD <password>\n"
+                   "also works. Use a different variable per server to switch between passwords.");
   }
 
   if (ImGui::CollapsingHeader("Stream", ImGuiTreeNodeFlags_DefaultOpen)) {
@@ -231,6 +287,21 @@ void RtspPanel::DrawRunBar(AppContext& ctx, bool running, bool stopping) {
     ImGui::TextColored(ui::ColorWarn(), "closing sessions...");
   else if (!message_.empty())
     ui::StatusText(message_ok_, message_);
+}
+
+void RtspPanel::StartLive(AppContext& ctx) {
+  if (selected_id_ < 0 || !test_->Running())
+    return;
+  std::string label = "#" + std::to_string(selected_id_);
+  for (const auto& st : stats_) {
+    if (st.id == selected_id_) {
+      label += " " + st.label;
+      break;
+    }
+  }
+  auto feed = std::make_shared<tester::LiveFeed>();
+  if (test_->SetLiveFeed(selected_id_, feed))
+    ctx.preview.StartLive(std::move(feed), Name(), label);
 }
 
 void RtspPanel::ExportCsv() {
@@ -343,7 +414,11 @@ void RtspPanel::DrawTable() {
           ImGui::TextDisabled("0");
       };
       col(kId);
-      ImGui::Text("%d", st.id);
+      const std::string id_label = std::to_string(st.id);
+      if (ImGui::Selectable(id_label.c_str(), st.id == selected_id_, ImGuiSelectableFlags_SpanAllColumns | ImGuiSelectableFlags_AllowOverlap)) {
+        selected_id_ = st.id;
+        selection_changed_ = true;
+      }
       col(kSession);
       ImGui::TextUnformatted(st.label.c_str());
       col(kState);

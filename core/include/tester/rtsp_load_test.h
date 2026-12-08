@@ -51,6 +51,9 @@ class RtspLoadTest {
   std::vector<RtspSessionStats> Snapshot() const;
   std::vector<RtspLoadSample> History() const;
 
+  // Whole pictures of session `id` go to `feed` (every other session stops feeding). False: no such session.
+  bool SetLiveFeed(int id, const std::shared_ptr<LiveFeed>& feed);
+
  private:
   struct Impl;
   std::unique_ptr<Impl> impl_;
@@ -66,7 +69,5 @@ std::string ExpandTemplate(const std::string& tmpl, const std::map<std::string, 
 std::string MaskCredentials(const std::string& url);
 // Removes "user[:pass]@" from an RTSP URL.
 std::string StripCredentials(const std::string& url);
-// Lines "ip,port[,...]"; blank lines and lines starting with '#' are skipped.
-std::vector<std::pair<std::string, std::string>> ParseHostCsv(std::istream& in);
 
 }  // namespace tester

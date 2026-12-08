@@ -52,7 +52,7 @@ class ARCHIVE_MANAGER_API ReaderObject {
   std::ifstream& GetFileHandle() { return file_handle_; }
   unsigned long long GetCurrentPositionTime() { return read_frame_position_msec_; }
   unsigned long long GetChunkEndTime();
-  unsigned int GetOpenedFileTime() { return opened_file_timestamp_; }
+  unsigned long long GetOpenedFileTime() { return opened_file_timestamp_; }
   std::string GetSessionid() { return session_id_; }
 
   bool isOpen() const;
@@ -79,7 +79,7 @@ class ARCHIVE_MANAGER_API ReaderObject {
   std::string cur_file_name_;
   uintmax_t cur_file_size_ = 0;
   std::string session_id_;
-  unsigned int opened_file_timestamp_ = 0;
+  unsigned long long opened_file_timestamp_ = 0;
   unsigned long long read_request_time_ = 0;
   unsigned long long read_frame_position_msec_ = 0;
 

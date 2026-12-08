@@ -8,7 +8,7 @@
 #include "async_task.h"
 #include "tester/rtsp_load_test.h"
 
-// RTSP load test: N sessions (URL template or CSV host list), live or playback, paced connects,
+// RTSP load test: N sessions (numbered URLs or channel UUID list), live or playback, paced connects,
 // optional reconnect; live per-session statistics, aggregate graphs and CSV export.
 class RtspPanel : public Panel {
  public:
@@ -24,12 +24,16 @@ class RtspPanel : public Panel {
   void DrawSummary();
   void DrawTable();
   void ExportCsv();
+  void StartLive(AppContext& ctx);  // the selected session's live picture in the Frame Preview
+  void SavePassword(const tester::RtspSettings& s);  // password_input_ -> user env var, then cleared
 
   std::shared_ptr<tester::RtspLoadTest> test_;
+  std::string password_input_;  // typed password until saved; never stored in settings.ini
   AsyncTask<bool> stop_task_;  // Stop() joins threads - keep the UI responsive
-  int mode_ = 0;               // 0 = template, 1 = CSV
   std::string message_;
   bool message_ok_ = true;
+  int selected_id_ = -1;
+  bool selection_changed_ = false;
 
   // refreshed a few times per second
   std::vector<tester::RtspSessionStats> stats_;

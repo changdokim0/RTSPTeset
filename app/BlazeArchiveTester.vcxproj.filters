@@ -73,6 +73,9 @@
     <ClCompile Include="src\widgets\hex_view.cpp">
       <Filter>Widgets</Filter>
     </ClCompile>
+    <ClCompile Include="src\widgets\live_view.cpp">
+      <Filter>Widgets</Filter>
+    </ClCompile>
     <ClCompile Include="src\widgets\playback_view.cpp">
       <Filter>Widgets</Filter>
     </ClCompile>
@@ -118,6 +121,9 @@
       <Filter>Widgets</Filter>
     </ClInclude>
     <ClInclude Include="src\widgets\hex_view.h">
+      <Filter>Widgets</Filter>
+    </ClInclude>
+    <ClInclude Include="src\widgets\live_view.h">
       <Filter>Widgets</Filter>
     </ClInclude>
     <ClInclude Include="src\widgets\playback_view.h">

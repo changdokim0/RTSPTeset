@@ -1834,6 +1834,11 @@ int RTSPClient::openURL(const char *url, int streamType, int timeout, bool rtpOn
 		if (connectToServer(ip_address, port, timeout) < 0)
 			break;
 
+		// Base URL for SETUP/PLAY/GET_PARAMETER/TEARDOWN (and their digest "uri") until a DESCRIBE
+		// "Content-Base:" header replaces it. live555's openConnectionFromURL() set this; without it
+		// a server that sends no Content-Base (BLAZE) left it NULL -> strlen(NULL) crash.
+		delete[] fBaseURL; fBaseURL = strDup(url);
+
 		char *result = sendOptionsCmd(url, username, password, NULL);
 		if (!result)
 			break;
@@ -1962,6 +1967,9 @@ int RTSPClient::openQuickURL(const char* url, int streamType, int timeout, bool 
 
 		if (connectToServer(ip_address, port, timeout) < 0)
 			break;
+
+		// Same as openURL(): the base URL until a DESCRIBE "Content-Base:" header replaces it.
+		delete[] fBaseURL; fBaseURL = strDup(url);
 
 		char* result = sendOptionsCmd(url, username, password, NULL);
 		if (!result)
