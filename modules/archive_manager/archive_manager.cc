@@ -48,16 +48,12 @@ ArchiveManager::ArchiveManager() {
 void ArchiveManager::Destroy() {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - Destroy +++");
   destroyed_ = true;
-  std::map<std::string, std::shared_ptr<ArchiveWorker>> workers;
-  {
-    std::unique_lock<std::shared_mutex> lock(mtx_worker);
-    workers.swap(archive_workers);
-    device_session_index.clear();
-  }
-  // Outside the manager lock, see DeleteDevice.
-  for (auto& pair : workers) {
+  std::unique_lock<std::shared_mutex> lock(mtx_worker);
+  for (auto& pair : archive_workers) {
     if (pair.second) pair.second->Shutdown();
   }
+  archive_workers.clear();
+  device_session_index.clear();
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - Destroy ---");
 }
 
@@ -163,30 +159,12 @@ bool ArchiveManager::AddSession(std::string device_driver, SessionID session_id)
 
 bool ArchiveManager::DeleteDevice(std::string device_driver) {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - DeleteDevice  [{}]", device_driver);
-  std::shared_ptr<ArchiveWorker> worker;
-  {
-    std::unique_lock<std::shared_mutex> lock(mtx_worker);
-    auto found = archive_workers.find(device_driver);
-    if (found != archive_workers.end()) {
-      worker = std::move(found->second);
-      archive_workers.erase(found);
-    }
-    reader_worker_.DelDrive(device_driver);  // AddDevice registered it for reading too
-    // Forget the streams recorded on this drive: the next PushDataGroup adds them on its drive again.
-    // Left in place, archive_workers[device_session_index[id]] re-created the drive as a null worker,
-    // and the next call dereferenced it (PushDataGroup -> CheckWorkerDrive, SetSavePath, GetSaveStatus...).
-    for (auto it = device_session_index.begin(); it != device_session_index.end();)
-      it = it->second == device_driver ? device_session_index.erase(it) : std::next(it);
-  }
+  std::unique_lock<std::shared_mutex> lock(mtx_worker);
+  archive_workers.erase(device_driver);
   {
     std::unique_lock<std::shared_mutex> drive_lock(mtx_registered_drives_);
     registered_drives_.erase(device_driver);
   }
-  // Stop the drive outside the manager lock: its threads finish their writes and its files are closed.
-  // Under the lock every other channel waited for that (PushDataGroup takes the lock), and a write
-  // result callback that called the manager deadlocked with the thread being joined.
-  if (worker)
-    worker->Shutdown();
   return true;
 }
 
@@ -268,7 +246,7 @@ bool ArchiveManager::Flush(SessionID session_id, FlushType flush_type) {
     if (device_session_index.find(stream_id) == device_session_index.end()) {
       return false;
     }
-    workerptr = FindStreamWorker(stream_id);
+    workerptr = archive_workers[device_session_index[stream_id]];
   }
   if (workerptr == nullptr)
     return false;
@@ -292,12 +270,11 @@ void ArchiveManager::ChangeArchiveSystemUUID(std::optional<std::string> prev_sys
     return;
   }
 
-  const std::filesystem::path current_save_path = GetSavePath();  // a copy: SetSavePath may change it meanwhile
   std::thread([=, this]() {
-    std::filesystem::path save_root_path = current_save_path.parent_path().parent_path();
-    if (save_root_path.empty() || save_root_path == current_save_path) {
+    std::filesystem::path save_root_path = save_path_.parent_path().parent_path();
+    if (save_root_path.empty() || save_root_path == save_path_) {
       BLAZE_LOG_ERROR("[ArchiveL] save_path_ is too shallow or empty: '{}'. Cannot determine archive root. Aborting.",
-                      current_save_path.string());
+                      save_path_.string());
       callback(false);
       return;
     }
@@ -474,9 +451,8 @@ void ArchiveManager::ChangeArchiveSystemUUID(std::optional<std::string> prev_sys
 
 void ArchiveManager::SetSavePath(std::filesystem::path save_path) {
   BLAZE_LOG_INFO("[ArchiveL] ArchiveManager - SetSavePath [{}]", save_path.string());
-  // Changed under the lock that AddDevice / GetSavePath read it with (it was assigned without a lock).
-  std::unique_lock<std::shared_mutex> lock(mtx_worker);
   save_path_ = save_path;
+  std::shared_lock<std::shared_mutex> lock(mtx_worker);
   for (const auto& worker : archive_workers) {
     worker.second->SetSavePath(save_path);
     std::map<std::string, std::shared_ptr<IOWorker>> io_workers = worker.second->GetIOWorkers();
@@ -551,22 +527,14 @@ bool ArchiveManager::PushDataGroup(std::shared_ptr<PnxMediaArchiveDataGroup> dat
     if (device_session_index.find(stream_id) == device_session_index.end()) {
       return false;
     }
-    workerptr = FindStreamWorker(stream_id);
-    if (workerptr != nullptr && CheckWorkerDrive(stream_id, data_group->GetArchivingDrive().string(), workerptr))
-      workerptr = FindStreamWorker(stream_id);
+    workerptr = archive_workers[device_session_index[stream_id]];
+    if (CheckWorkerDrive(stream_id, data_group->GetArchivingDrive().string(), workerptr))
+      workerptr = archive_workers[device_session_index[stream_id]];
   }
   if (workerptr == nullptr)
     return false;
 
   return workerptr->PushVideoChunkBuffer(session_id, data_group->GetArchivingDrive().string(), media_datas);
-}
-
-std::shared_ptr<ArchiveWorker> ArchiveManager::FindStreamWorker(const std::string& stream_id) {
-  auto session = device_session_index.find(stream_id);
-  if (session == device_session_index.end())
-    return nullptr;
-  auto worker = archive_workers.find(session->second);
-  return worker == archive_workers.end() ? nullptr : worker->second;
 }
 
 bool ArchiveManager::CheckWorkerDrive(std::string stream_id, std::string save_driver, std::shared_ptr<ArchiveWorker> workerptr) {
@@ -575,14 +543,8 @@ bool ArchiveManager::CheckWorkerDrive(std::string stream_id, std::string save_dr
     if (io_worker == nullptr)
       return false;
     
-    auto target = archive_workers.find(save_driver);
-    if (target == archive_workers.end() || target->second == nullptr) {
-      // The new drive was never added (AddDevice): keep recording on the current one.
-      BLAZE_LOG_ERROR("[ArchiveL] ArchiveManager - stream [{}] asked for drive [{}] which is not added", stream_id, save_driver);
-      return false;
-    }
     workerptr->RemoveIOWorker(io_worker->GetStreamID());
-    target->second->PushStream(io_worker->GetStreamID(), io_worker);
+    archive_workers[save_driver]->PushStream(io_worker->GetStreamID(), io_worker);
     device_session_index[stream_id] = save_driver;
     return true;
   } else
@@ -597,7 +559,7 @@ bool ArchiveManager::SetDataEncryption(SessionID session_id, EncryptionType encr
     if (device_session_index.find(stream_id) == device_session_index.end()) {
       return false;
     }
-    workerptr = FindStreamWorker(stream_id);
+    workerptr = archive_workers[device_session_index[stream_id]];
     if (nullptr != workerptr) {
       workerptr->SetDataEncryption(session_id, encrytion_type);
     } else {
@@ -617,11 +579,36 @@ bool ArchiveManager::Seek(ChannelUUID channel, const PnxMediaTime& time, Archive
     return false;
   }
 
-  // kArchiveReadNext positions at the first frame at or after `time`, also inside a GOP: the file
-  // search includes the file holding `time`, and its index / SeekToTime(kArchiveReadNext) pick that
-  // frame. (A former special case for `time` inside a GOP sought Prev and then consumed frames with
-  // GetNextData until the frame duration covered `time`: the next GetNextData returned the frame
-  // before `time`, or skipped the one at it.)
+  bool is_seek = true;
+  if (kArchiveReadNext == archive_read_type) {
+    bool initial_seek_ok = reader_worker_.Seek(channel, time.ToMilliSeconds(), kArchiveReadPrev, read_object);
+    if (!initial_seek_ok) {
+      BLAZE_LOG_WARN("[ArchiveL] Seek(kNext) initial seek failed. ch:[{}] pos(ms):[{}] profile:[{}]", channel, time.ToMilliSeconds(),
+                     read_object->GetProfile().ToString());
+    }
+
+    if (read_object->IsInGOP(time)) {
+      read_object->ClearFileList();
+      while (true) {
+        if (read_object->GetChunkEndTime() < time.ToMilliSeconds()) {
+          auto frame_data = reader_worker_.GetNextData(kArchiveTypeFrameVideo, read_object);
+          if (frame_data == std::nullopt) {
+            BLAZE_LOG_WARN("[ArchiveL] Seek(kNext) failed while scanning GOP. ch:[{}] pos(ms):[{}] profile:[{}]", channel, time.ToMilliSeconds(),
+                           read_object->GetProfile().ToString());
+            is_seek = false;
+            break;
+          }
+        } else
+          break;
+      }
+
+      if (is_seek) {
+        BLAZE_LOG_DEBUG("[ArchiveL] Seek(kNext) resolved in GOP. ch:[{}] pos(ms):[{}]", channel, time.ToMilliSeconds());
+      }
+      return is_seek;
+    }
+  }
+
   bool seek_result = reader_worker_.Seek(channel, time.ToMilliSeconds(), archive_read_type, read_object);
   if (!seek_result) {
     BLAZE_LOG_WARN("[ArchiveL] Seek failed. ch:[{}] pos(ms):[{}] read_type:[{}] profile:[{}]", channel, time.ToMilliSeconds(),
@@ -791,16 +778,14 @@ std::map<std::string, std::tuple<bool, int>> ArchiveManager::GetSaveStatus() {
 }
 
 std::shared_ptr<ArchiveChunkBuffer> ArchiveManager::GetMemoryFrames(std::string session_id, MediaProfile profile, int64_t timestamp) {
-  // The recording stream of this channel and profile. (GetStreamID(session_id) converted the string to a
-  // SessionID with the default profile, "unknown": no stream was ever found.)
-  std::string stream_id = GetStreamID(SessionID(session_id, PnxMediaArchiveInfo::EPurpose::kRecord, profile));
+  std::string stream_id = GetStreamID(session_id);
   std::shared_ptr<ArchiveWorker> workerptr = nullptr;
   {
     std::shared_lock<std::shared_mutex> lock(mtx_worker);
     if (device_session_index.find(stream_id) == device_session_index.end()) {
       return nullptr;
     }
-    workerptr = FindStreamWorker(stream_id);
+    workerptr = archive_workers[device_session_index[stream_id]];
   }
   if (workerptr == nullptr)
     return nullptr;
@@ -872,7 +857,7 @@ std::optional<unsigned long long> ArchiveManager::GetCurrentFileStartTime(std::s
     if (device_session_index.find(stream_id) == device_session_index.end()) {
       return std::nullopt;
     }
-    workerptr = FindStreamWorker(stream_id);
+    workerptr = archive_workers[device_session_index[stream_id]];
     if (workerptr == nullptr)
       return std::nullopt;
 

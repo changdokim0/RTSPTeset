@@ -29,7 +29,13 @@
 
 #include "reader_worker.h"
 #include "blaze_logger.h"
+#include <algorithm>
 #include <atomic>
+
+namespace {
+// Upper bound of consecutive unreadable files GetNextData() skips before giving up (EOF).
+constexpr int kMaxSkipFilesOnRead = 32;
+}  // namespace
 
 ReaderWorker::ReaderWorker() {
 
@@ -40,14 +46,7 @@ ReaderWorker::~ReaderWorker() {
 }
 
 void ReaderWorker::SetData(std::filesystem::path save_path) {
-  // Readers copy save_path_ on other threads (SavePath()); a path is not safe to assign while read.
-  std::lock_guard<std::mutex> lock(drive_mtx_);
   save_path_ = save_path;
-}
-
-std::filesystem::path ReaderWorker::SavePath() {
-  std::lock_guard<std::mutex> lock(drive_mtx_);
-  return save_path_;
 }
 
 void ReaderWorker::AddDrive(std::filesystem::path drive) {
@@ -85,10 +84,9 @@ std::shared_ptr<std::deque<Archive_FileInfo>> ReaderWorker::GetNearestFile(std::
   std::string frame_path;
 
   std::shared_ptr<std::deque<Archive_FileInfo>> files = std::make_shared<std::deque<Archive_FileInfo>>();
-  const std::filesystem::path save_path = SavePath();
   for (const auto& drive : drives) {
     std::optional<std::vector<Archive_FileInfo>> file_names =
-        FileSearcher::GetNearestFileNames(drive, save_path, channel_uuid, time_stamp, profile_type, archive_read_type, is_include_curfile);
+        FileSearcher::GetNearestFileNames(drive, save_path_, channel_uuid, time_stamp, profile_type, archive_read_type, is_include_curfile);
 
     if (file_names == std::nullopt)
       continue;
@@ -122,18 +120,13 @@ std::shared_ptr<std::deque<Archive_FileInfo>> ReaderWorker::GetNearestFile(std::
   time_t time = getNextHourLastSecond(time_stamp /1000, 1, archive_read_type);
   int in2hour_size = 0;
   if (archive_read_type == kArchiveReadNext) {
-    // Only files starting after time_stamp decide the window. The current file (starting at or
-    // before it, kept for a Seek) holds no data after time_stamp when it is the last one before a
-    // recording gap; counting it kept the window on its hour and dropped the next recording.
-    const bool later_in_window = std::any_of(files->begin(), files->end(), [&](const Archive_FileInfo& obj) {
-      return obj.time_stamp_ > time_stamp && obj.time_stamp_ / 1000 <= static_cast<unsigned long long>(time);
-    });
-    if (!later_in_window) {
-      auto later = std::find_if(files->begin(), files->end(), [&](const Archive_FileInfo& obj) { return obj.time_stamp_ > time_stamp; });
-      if (later != files->end())
-        time = getNextHourLastSecond(later->time_stamp_ / 1000, 0, archive_read_type);
+    in2hour_size = std::count_if(files->begin(), files->end(), [time](const Archive_FileInfo& obj) { return obj.time_stamp_ /1000 <= time; });
+    if (in2hour_size != 0) {
+      files->erase(std::remove_if(files->begin(), files->end(), [time](Archive_FileInfo x) { return x.time_stamp_ / 1000 > time; }), files->end());
+    } else {
+      time = getNextHourLastSecond(files->begin()->time_stamp_ / 1000, 0, archive_read_type);
+      files->erase(std::remove_if(files->begin(), files->end(), [time](Archive_FileInfo x) { return x.time_stamp_ / 1000 > time; }), files->end());
     }
-    files->erase(std::remove_if(files->begin(), files->end(), [time](Archive_FileInfo x) { return x.time_stamp_ / 1000 > time; }), files->end());
   } else if (archive_read_type == kArchiveReadPrev) {
     in2hour_size = std::count_if(files->begin(), files->end(), [time](const Archive_FileInfo& obj) { return obj.time_stamp_ / 1000 >= time; });
     if (in2hour_size != 0) {
@@ -224,40 +217,43 @@ std::shared_ptr<BaseBuffer> ReaderWorker::GetPrevData(ArchiveType get_video_type
   }
 
   unsigned long long opened_file_time = read_object->GetOpenedFileTime();
-  std::optional<Archive_FileInfo> file_info = read_object.get()->GetPrevFile();
-  if (file_info == std::nullopt) {
-    std::vector<std::filesystem::path> drives;
-    {
-      std::lock_guard<std::mutex> lock(drive_mtx_);
-      for (const auto& value : drives_) {
-        drives.push_back(value);
+  for (int attempt = 0; attempt < kMaxSkipFilesOnRead; ++attempt) {
+    std::optional<Archive_FileInfo> file_info = read_object.get()->GetPrevFile();
+    if (file_info == std::nullopt) {
+      std::vector<std::filesystem::path> drives;
+      {
+        std::lock_guard<std::mutex> lock(drive_mtx_);
+        for (const auto& value : drives_) {
+          drives.push_back(value);
+        }
       }
+
+      std::shared_ptr<std::deque<Archive_FileInfo>> nearestfile2 =
+          GetNearestFile(drives, read_object->GetSessionid(), read_object->GetOpenedFileTime() - 1, read_object.get()->GetProfile(), kArchiveReadPrev);
+
+      if (nearestfile2 == nullptr || nearestfile2->size() <= 0)
+        return nullptr;
+
+      read_object.get()->SetFiles(nearestfile2, kArchiveReadPrev);
+      file_info = read_object.get()->GetPrevFile();
     }
-
-    std::shared_ptr<std::deque<Archive_FileInfo>> nearestfile2 =
-        GetNearestFile(drives, read_object->GetSessionid(), opened_file_time - 1, read_object.get()->GetProfile(), kArchiveReadPrev);
-
-    if (nearestfile2 == nullptr || nearestfile2->size() <= 0)
+    if (file_info == std::nullopt)
       return nullptr;
 
-    read_object.get()->SetFiles(nearestfile2, kArchiveReadPrev);
-    file_info = read_object.get()->GetPrevFile();
+    if (!ParseHeader(file_info->file_path_ + "/" + file_info->file_name_, read_object))
+      continue;
+
+    bool ret = read_object.get()->LoadDataByIndex((opened_file_time - 1), kArchiveReadPrev);
+    if (!ret)
+      continue;
+
+    buffer = read_object.get()->GetStreamChunk();
+    if (buffer != nullptr) {
+      return buffer;
+    }
+
+    return nullptr;
   }
-  if (file_info == std::nullopt)
-    return nullptr;
-
-  if (!ParseHeader(file_info->file_path_ + "/" + file_info->file_name_, read_object))
-    return nullptr;
-
-  bool ret = read_object.get()->LoadDataByIndex((opened_file_time - 1), kArchiveReadPrev);
-  if (!ret)
-    return nullptr;
-
-  buffer = read_object.get()->GetStreamChunk();
-  if (buffer != nullptr) {
-    return buffer;
-  }
-
   return nullptr;
  }
 
@@ -279,39 +275,58 @@ std::optional<std::vector<std::shared_ptr<StreamBuffer>>> ReaderWorker::GetNextD
     std::cerr << "file system error: " << e.what() << std::endl;
   }
 
-  std::optional<Archive_FileInfo> file_info = read_object.get()->GetNextFile();
-  if (file_info == std::nullopt) {
-    std::vector<std::filesystem::path> drives;
-    {
-      std::lock_guard<std::mutex> lock(drive_mtx_);
-      for (const auto& value : drives_) {
-        drives.push_back(value);
+  // Move on to the next file. A file whose header or index cannot be read is skipped, as Seek() does,
+  // so a single broken file does not end the playback with EOF while later recordings exist.
+  unsigned long long search_time = play_time;
+  std::optional<unsigned long long> last_skipped_time = std::nullopt;
+  for (int attempt = 0; attempt < kMaxSkipFilesOnRead; ++attempt) {
+    std::optional<Archive_FileInfo> file_info = read_object.get()->GetNextFile();
+    if (file_info == std::nullopt) {
+      std::vector<std::filesystem::path> drives;
+      {
+        std::lock_guard<std::mutex> lock(drive_mtx_);
+        for (const auto& value : drives_) {
+          drives.push_back(value);
+        }
       }
-    }
 
-    std::shared_ptr<std::deque<Archive_FileInfo>> nearestfile2 =
-        GetNearestFile(drives, read_object->GetSessionid(), play_time , read_object.get()->GetProfile(), kArchiveReadNext);
-    if (nearestfile2 == nullptr || nearestfile2->size() <= 0)
+      std::shared_ptr<std::deque<Archive_FileInfo>> nearestfile2 =
+          GetNearestFile(drives, read_object->GetSessionid(), search_time, read_object.get()->GetProfile(), kArchiveReadNext);
+      if (nearestfile2 != nullptr && last_skipped_time.has_value()) {
+        // Never go back to a file that was already skipped.
+        const unsigned long long skipped = last_skipped_time.value();
+        nearestfile2->erase(std::remove_if(nearestfile2->begin(), nearestfile2->end(),
+                                           [skipped](const Archive_FileInfo& x) { return x.time_stamp_ <= skipped; }),
+                            nearestfile2->end());
+      }
+      if (nearestfile2 == nullptr || nearestfile2->size() <= 0)
+        return std::nullopt;
+
+      read_object.get()->SetFiles(nearestfile2, kArchiveReadNext);
+      file_info = read_object.get()->GetNextFile();
+    }
+    if (file_info == std::nullopt)
       return std::nullopt;
 
-    read_object.get()->SetFiles(nearestfile2, kArchiveReadNext);
-    file_info = read_object.get()->GetNextFile();
+    const std::string file_full_path = file_info->file_path_ + "/" + file_info->file_name_;
+    if (!ParseHeader(file_full_path, read_object) ||
+        !read_object.get()->LoadDataByIndex((unsigned long long)(file_info->time_stamp_), kArchiveReadNext)) {
+      BLAZE_LOG_WARN("[ArchiveL] ReaderWorker::GetNextData skip unreadable file. ch:[{}] file:[{}] attempt:[{}]", read_object->GetSessionid(),
+                     file_full_path, attempt + 1);
+      last_skipped_time = file_info->time_stamp_;
+      search_time = file_info->time_stamp_ + 1;
+      continue;
+    }
+
+    buffers = read_object.get()->GetNextData(get_video_type);
+    if (buffers != std::nullopt) {
+      return buffers;
+    }
+    return std::nullopt;
   }
-  if (file_info == std::nullopt)
-    return std::nullopt;
 
-  if (!ParseHeader(file_info->file_path_ + "/" + file_info->file_name_, read_object))
-    return std::nullopt;
-
-  bool ret = read_object.get()->LoadDataByIndex((unsigned long long)(file_info->time_stamp_), kArchiveReadNext);
-  if (!ret)
-    return std::nullopt;
-
-  buffers = read_object.get()->GetNextData(get_video_type);
-  if (buffers != std::nullopt) {
-    return buffers;
-  }
-
+  BLAZE_LOG_WARN("[ArchiveL] ReaderWorker::GetNextData gave up after skipping [{}] unreadable files. ch:[{}]", kMaxSkipFilesOnRead,
+                 read_object->GetSessionid());
   return std::nullopt;
  }
 
@@ -324,15 +339,8 @@ std::optional<std::vector<std::shared_ptr<StreamBuffer>>> ReaderWorker::GetNextD
 
      if (!ParseHeader(filePath.string(), read_object))
        return std::nullopt;
-
-     const unsigned long long last = read_object->GetCurrentPositionTime();
-     if (read_object.get()->LoadDataByIndex(last, kArchiveReadNext)) {
-       // Positioned at the first frame at or after the last one returned. That frame (and the data
-       // that came with it) was delivered already: skip it, or it is returned twice. (Loading from
-       // last + 1 instead would leave the reader at the start of the last chunk when no new chunk
-       // was indexed yet, and replay the whole chunk.)
-       if (read_object->GetCurrentPositionTime() == last)
-         read_object.get()->GetNextData(get_video_type);
+     
+     if (read_object.get()->LoadDataByIndex(read_object->GetCurrentPositionTime(), kArchiveReadNext)) {
        std::optional<std::vector<std::shared_ptr<StreamBuffer>>> buffers = read_object.get()->GetNextData(get_video_type);
        if (buffers != std::nullopt && buffers->size() > 0 ) {
          return buffers;
@@ -411,48 +419,32 @@ std::map<MediaProfile, std::vector<SearchFileEntry>> ReaderWorker::GetSearchFile
    if (bt_t == (std::time_t)-1 || et_t == (std::time_t)-1 || bt_t > et_t)
      return file_list;
 
-   // Step through the hour folders from the hour holding begin_time: stepping one hour from an
-   // unaligned begin_time (e.g. 10:30) skipped the folder of end_time when its minutes were smaller
-   // (e.g. 11:10 -> 11:30 > end, folder 11 never visited).
-   bt_t -= bt_t % 3600;
-
-   const std::filesystem::path save_path = SavePath();
    for (auto tp = std::chrono::system_clock::from_time_t(bt_t); tp <= std::chrono::system_clock::from_time_t(et_t); tp += std::chrono::hours(1)) {
      std::time_t t = std::chrono::system_clock::to_time_t(tp);
+     std::cout << "";
      std::tm tm = GetTmFromTimestamp(t * 1000);
 
      for (auto& drive : drives) {
        std::filesystem::path p = drive;
-       p /= save_path;
+       p /= save_path_;
        p /= session_id;
        p /= format_num(tm.tm_year + 1900, 4);
        p /= format_num(tm.tm_mon + 1, 2);
        p /= format_num(tm.tm_mday, 2);
        p /= format_num(tm.tm_hour, 2);
-       std::error_code ec;  // an unreadable / removed drive must not throw out of the API
-       if (std::filesystem::is_directory(p, ec)) {
+       if (std::filesystem::exists(p)) {
          forder_list.push_back(SearchFileEntry{p.string(), drive});
        }
      }
    }
 
-   const MediaProfile::EProfile profiles[] = {MediaProfile::kPrimary, MediaProfile::kSecondary, MediaProfile::kTertiary};
    for (const auto& folder : forder_list) {
-     std::error_code ec;
-     for (auto it = std::filesystem::directory_iterator(folder.file_path, ec); !ec && it != std::filesystem::directory_iterator();
-          it.increment(ec)) {
-       std::error_code type_ec;
-       if (!it->is_regular_file(type_ec))
-         continue;
-       // By the profile in the file name ("..._primary.dat"); anything else (tertiary used to be
-       // filed as secondary) is ignored.
-       const std::string name = it->path().filename().string();
-       if (FileSearcher::ParseFileNameToTimestamp(name) == 0)
-         continue;  // not a recording file name (e.g. bk_*.dat set aside after a timestamp rollback)
-       for (MediaProfile::EProfile profile : profiles) {
-         if (name.find("_" + MediaProfile::ToString(profile)) != std::string::npos) {
-           file_list[profile].push_back(SearchFileEntry{it->path(), folder.drive, profile});
-           break;
+     for (auto& entry : std::filesystem::directory_iterator(folder.file_path)) {
+       if (entry.is_regular_file()) {
+         if (entry.path().filename().string().find(MediaProfile::ToString(MediaProfile::kPrimary)) != std::string::npos) {
+           file_list[MediaProfile::kPrimary].push_back(SearchFileEntry{entry.path(), folder.drive, MediaProfile::kPrimary});
+         } else {
+           file_list[MediaProfile::kSecondary].push_back(SearchFileEntry{entry.path(), folder.drive, MediaProfile::kSecondary});
          }
        }
      }

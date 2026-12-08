@@ -96,14 +96,8 @@ IOWorker::~IOWorker() {
 
 void IOWorker::SetPath(std::filesystem::path save_path) {
   BLAZE_LOG_INFO("[ArchiveL] IOWorker - SetPath [{}]", save_path.string());
-  std::lock_guard<std::mutex> lock(mtx_save_path_);
   save_path_ = save_path;
 };
-
-std::filesystem::path IOWorker::SavePath() const {
-  std::lock_guard<std::mutex> lock(mtx_save_path_);
-  return save_path_;
-}
 
 bool IOWorker::PushVideoChunkBuffer(std::filesystem::path save_driver, std::shared_ptr<ArchiveChunkBuffer> media_datas) {
   if (media_datas == nullptr)    return false;
@@ -113,7 +107,7 @@ bool IOWorker::PushVideoChunkBuffer(std::filesystem::path save_driver, std::shar
   {
     std::unique_lock<std::shared_mutex> lock(media_buffer_mtx_);
     media_datas->queued_time = std::chrono::steady_clock::now();
-    media_buffers.push_back(media_datas);
+    media_buffers.push(media_datas);
   }
   QueueCheck();
   //printf("[%s]session[%s]stream[%s]profile[%s] save_driver_[%s]\n", __FUNCTION__, channel_uuid_.c_str(), stream_id_.c_str(), profile_.ToString().c_str(), save_driver_.string().c_str());
@@ -228,10 +222,7 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
   while (true) {
     if (file_handle_ != InvalidHandle && file_write_timestamp_ != 0 && std::abs((int)current_time - (int)file_write_timestamp_) > SAVED_TIME) {
       BLAZE_LOG_INFO("[ArchiveL] File write time exceeded. close file. [{}]", write_file_name_.c_str());
-      // Write what is still buffered, and its index, before closing (the last seconds before the
-      // stream stopped). It used to be dropped.
-      FileClose();
-      index_buffer_info_.Clear();
+      CloseSavedFile();
       file_write_timestamp_ = 0;
     }
 
@@ -242,14 +233,12 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
         return false;
 
       base_data = media_buffers.front();
-      media_buffers.pop_front();
+      media_buffers.pop();
       auto archive_chunk_buffer = std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data);
       if (base_data && archive_chunk_buffer) {
         auto saving_drive = archive_chunk_buffer->GetSavingDrive();
         if (!saving_drive.empty()) {
-          // Exact comparison, as ArchiveManager compares drives. A substring search missed a move to a
-          // drive whose path is a prefix of the current one (/mnt/disk10 -> /mnt/disk1).
-          if (saving_drive.string() != save_driver_.string()) {
+          if (save_driver_.string().find(saving_drive.string()) == std::string::npos) {
             if (!save_driver_.empty()) {
               change_file_ = true;
             }
@@ -280,23 +269,6 @@ bool IOWorker::ProcessBuffer(unsigned int current_time) {
 }
 
 bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffers) {
-  // The index block holds (g_dio_indexer_size_ - 6) / 32 entries. When it is full, continue in a new
-  // file: WriteIndexInfo refused the chunk, and every later one until the next file (up to 10 minutes).
-  if (file_handle_ != InvalidHandle &&
-      write_file_indexer_handle.buffer_pos + static_cast<int>(sizeof(ArchiveIndexHeader)) > g_dio_indexer_size_) {
-    BLAZE_LOG_INFO("[ArchiveL] index of [{}] is full, continue in a new file", write_file_name_.c_str());
-    change_file_ = true;
-  }
-  // Offsets in the index are ints: the chunk must end below g_archive_file_max_size_ (2 GiB). A stream
-  // above ~28 Mbit/s, or one whose timestamps stall (no time based file change), reached it.
-  if (file_handle_ != InvalidHandle) {
-    const long long position = platform_file_.GetDatFilePosition(file_handle_);
-    const long long chunk_end = position + write_file_data_handle_->buffer_pos + static_cast<long long>(gop_buffers->GetChunkTotalSize());
-    if (position >= 0 && chunk_end > g_archive_file_max_size_) {
-      BLAZE_LOG_INFO("[ArchiveL] [{}] reached the file size limit, continue in a new file", write_file_name_.c_str());
-      change_file_ = true;
-    }
-  }
   if (!UpdateFileNameByCondition(file_handle_, gop_buffers->GetChunkBeginTime())) {
     BLAZE_LOG_ERROR("[ArchiveL] [{}][{}]{}] UpdateFileNameByCondition error", channel_uuid_, stream_id_, profile_.ToString());
     CallbackWirteStatusIWTAW(session_id_, false, gop_buffers->GetFrameInfos(save_driver_.string()));
@@ -319,24 +291,18 @@ bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffe
 
 
   bool fail = false;
-  auto not_written = std::make_shared<std::vector<FrameWriteIndexData>>();
   auto buffers = std::make_shared<ArchiveChunkBuffer>();
   while (true) {
     std::shared_ptr<StreamBuffer> buffer = gop_buffers->PopQueue();
     if (buffer == nullptr)
       break;
-
+    
     buffers->PushQueue(buffer);
     FrameWriteIndexData frameinfo = {buffer.get()->archive_type, buffer.get()->timestamp_msec, save_driver_};
-
-    if (fail) {
-      // The rest of a chunk whose write failed is not written: report it as failed. (It was added to
-      // index_buffer_info_ after the failure had been reported, and so reported as written with the
-      // next successful write.)
-      not_written->push_back(frameinfo);
-      continue;
-    }
     index_buffer_info_.AddFrameInfo(frameinfo);
+
+    if (fail)
+      continue;
 
     if (!WriteBufferToDisk(buffer->buffer)) {
       BLAZE_LOG_ERROR("[ArchiveL] [{}][{}][{}] WriteBufferToDisk failed", channel_uuid_, stream_id_, profile_.ToString());
@@ -346,8 +312,6 @@ bool IOWorker::ProcessChunkBuffers(std::shared_ptr<ArchiveChunkBuffer> gop_buffe
 
     file_write_timestamp_ = static_cast<unsigned int>(time(nullptr) % UINT_MAX);
   }
-  if (!not_written->empty())
-    CallbackWirteStatusIWTAW(session_id_, false, not_written);
   CheckMemoryBufferSize(IOWORKER_MEMORY_BUFFER_QUEUE_MAX_COUNT);
   if (session_id_.purpose == PnxMediaArchiveInfo::EPurpose::kRecord) {
     std::unique_lock<std::mutex> lock(mmy_buf_mtx_);
@@ -537,9 +501,8 @@ bool IOWorker::WriteBufferToDisk(Pnx::Media::MediaSourceFramePtr buffer_data) {
 
     memcpy(write_file_data_handle_->writebuffer, buffer_data->data() + remain__space, remain_size);
     write_file_data_handle_->buffer_pos = remain_size;
-    // Also when the rest fills the buffer exactly: a full buffer left as it is fails every later write.
-    if (remain_size >= write_file_data_handle_->dio_buffer_size_ && !FireBuffer())
-      return false;
+    if (remain_size > write_file_data_handle_->dio_buffer_size_)
+      FireBuffer();
 
     AdjustWriteBlockSize();
   }
@@ -586,18 +549,15 @@ bool IOWorker::WriteFlushMemory(FileHandle file_handle) {
 bool IOWorker::WriteFileChange(std::string filetime, unsigned long long timestamp) {
 
   FileClose();
+  write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp);
 
-  // Never into an existing file: FileDirectOpen only creates. When the name of the start time is taken,
-  // the next milliseconds are tried. (Only +1 ms was tried, and that file was opened and overwritten
-  // from its start when it existed as well.)
-  constexpr int kNameAttempts = 10;
-  const std::filesystem::path base = save_driver_ / SavePath();
-  for (int i = 0; i < kNameAttempts; ++i) {
-    write_file_name_ = FileSearcher::GetDatFileName(base, channel_uuid_, filetime, profile_, timestamp + i);
-    std::error_code ec;
-    if (i + 1 < kNameAttempts && std::filesystem::exists(write_file_name_, ec))
-      continue;
-    break;
+  try {
+    if (std::filesystem::exists(write_file_name_)) {
+      write_file_name_ = FileSearcher::GetDatFileName(save_driver_ / save_path_, channel_uuid_, filetime, profile_, timestamp + 1);
+    }
+  } catch (const std::filesystem::filesystem_error& e) {
+    BLAZE_LOG_ERROR("[ArchiveL] filesystem error during exists check: {} - path: {}", e.what(), write_file_name_.c_str());
+    return false;
   }
 
   file_handle_ = platform_file_.FileDirectOpen(write_file_name_);
@@ -609,30 +569,25 @@ bool IOWorker::WriteFileChange(std::string filetime, unsigned long long timestam
   BLAZE_LOG_INFO("[ArchiveL] create file : {}", write_file_name_.c_str());
   
   CreateDeviceInfoFile();
-
-  if (!InitBuffer()) {
-    // Without its index block the file is unusable: close it, the next chunk starts a new one. (It stayed
-    // open, and the next chunks were written into it; their index flush then overwrote their own data.)
-    BLAZE_LOG_ERROR("[ArchiveL] index block of [{}] could not be written, file closed", write_file_name_.c_str());
-    platform_file_.CloseFile(file_handle_);
-    file_handle_ = InvalidHandle;
-    return false;
-  }
-  return true;
+  
+  return InitBuffer();
 }
 
 bool IOWorker::FileClose() {
   if (file_handle_ != InvalidHandle) {
-    // The file is closed also when its last write fails. The handle used to be dropped without closing
-    // it: the file stayed open (and locked) until the process exited, one handle per failed close.
-    const bool written = WriteRemain(file_handle_, write_file_data_handle_->buffer_pos, true);
+
+    if (!WriteRemain(file_handle_, write_file_data_handle_->buffer_pos, true)) {
+      file_handle_ = InvalidHandle;
+      return false;
+    }
 
     BLAZE_LOG_INFO("[ArchiveL] close file [{}]", write_file_name_.c_str());
-    const bool closed = platform_file_.CloseFile(file_handle_);
-    if (!closed)
+    if (!platform_file_.CloseFile(file_handle_)) {
       printf("[ERROR] %s Failed to close a file. (path: %s)\n", __FUNCTION__, write_file_name_.c_str());
+      file_handle_ = InvalidHandle;
+      return false;
+    }
     file_handle_ = InvalidHandle;
-    return written && closed;
   }
   return true;
 }
@@ -710,7 +665,7 @@ bool IOWorker::WriteRaidAlignmentPadding() {
 #endif
 }
 
-bool IOWorker::FireBuffer() {
+void IOWorker::FireBuffer() {
   ////////////////////////////////////
   // If the remaining BUFFER SIZE is larger than the WRITE BUFFER SIZE, it will be used up.
 
@@ -721,26 +676,12 @@ bool IOWorker::FireBuffer() {
   for (int i = 0; i < roof_count; i++) {
     memory_position = write_file_data_handle_->dio_buffer_size_ * i;
     if (!platform_file_.FileWrite(file_handle_, write_file_data_handle_->writebuffer + memory_position, write_file_data_handle_->dio_buffer_size_)) {
-      // Handled as in WriteDisk: roll the index back, drop the buffer, report the frames as failed. (The
-      // error was ignored: the frame stayed indexed with its data missing, its entry never counted as
-      // written, and no later chunk of the file was indexed.)
       BLAZE_LOG_ERROR("[ArchiveL] PlatformFile::FileWrite Fail");
-      WriteDiskFail();
-      return false;
     }
-    bitrate_monitor_.AddData(write_file_data_handle_->dio_buffer_size_);
   }
 
   memcpy(write_file_data_handle_->writebuffer, write_file_data_handle_->writebuffer + (roof_count * write_file_data_handle_->dio_buffer_size_), remain_memory);
   write_file_data_handle_->buffer_pos = remain_memory;
-
-  // Index the chunks whose data is now on disk, as WriteDisk does.
-  if (!FlushIndexInfoToDisk()) {
-    BLAZE_LOG_ERROR("[ArchiveL] FlushIndexInfoToDisk failed");
-    WriteDiskFail();
-    return false;
-  }
-  return true;
 }
 
 bool IOWorker::WriteRemain(FileHandle hFile, int remain_size, bool file_close) {
@@ -894,15 +835,6 @@ void IOWorker::WriteDiskSuccess() {
 }
 
 void IOWorker::WriteDiskFail() {
-  // Roll the index back to the entries already in the index block (their data is on disk) - in the
-  // in-memory list as well. The list kept the rolled-back entries, so flushed_index_count_ (= its size
-  // below) counted entries that were not in the block: the next flush also wrote entries of chunks
-  // not written yet, and the next error rolled back to a position past entries of lost chunks, which
-  // then stayed in the index pointing at data written later.
-  constexpr int kIndexFileHeaderSize = 6;  // "PFFT"(4) + version(2)
-  if (static_cast<int>(write_file_indexer_handle.archive_indexers_.size()) > flushed_index_count_)
-    write_file_indexer_handle.archive_indexers_.resize(static_cast<size_t>(flushed_index_count_));
-  file_index_last_pos_ = kIndexFileHeaderSize + flushed_index_count_ * static_cast<int>(sizeof(ArchiveIndexHeader));
   write_file_indexer_handle.buffer_pos = file_index_last_pos_;
 
   // Move the file index position to the previous memory block position.
@@ -1040,7 +972,7 @@ void IOWorker::QueueCheck() {
           flush_type = t_buffer->archive_type;
       }
     }
-    media_buffers.pop_front();
+    media_buffers.pop();
 
     if (auto gop_buffers = std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data)) {
       while (true) {
@@ -1055,18 +987,15 @@ void IOWorker::QueueCheck() {
   }
 
   if (is_flush_buffer) {
-    // A dropped flush still has to happen (a FileClose ends the file): put it back in front of what is
-    // left. It used to overwrite the next chunk, which was then lost without a failure report.
-    auto front_flush = media_buffers.empty() ? nullptr : std::dynamic_pointer_cast<StreamBuffer>(media_buffers.front());
-    if (front_flush && (front_flush->archive_type == kArchiveTypeFlush || front_flush->archive_type == kArchiveTypeFlushFileClose)) {
-      if (flush_type == kArchiveTypeFlushFileClose)
-        front_flush->archive_type = kArchiveTypeFlushFileClose;
-    } else {
-      auto flush_stream = std::make_shared<StreamBuffer>();
-      flush_stream->archive_type = flush_type;
-      flush_stream->queued_time = (!media_buffers.empty() && media_buffers.front()) ? media_buffers.front()->queued_time : now;
-      media_buffers.push_front(flush_stream);
-      BLAZE_LOG_INFO("[ArchiveL] QueueCheck: dropped flush put back in front, session[{}], stream[{}], type[{}]", channel_uuid_, stream_id_.c_str(), flush_type);
+    if (!media_buffers.empty()) {
+      base_data = media_buffers.front();
+      if (std::dynamic_pointer_cast<ArchiveChunkBuffer>(base_data)) {
+        auto flush_stream = std::make_shared<StreamBuffer>();
+        flush_stream->archive_type = flush_type;
+        flush_stream->queued_time = base_data->queued_time;
+        media_buffers.front() = flush_stream;
+        BLAZE_LOG_INFO("[ArchiveL] QueueCheck: replaced ArchiveChunkBuffer with StreamBuffer(flush) session[{}], stream[{}], new_front_type[{}]", channel_uuid_, stream_id_.c_str(), flush_type);
+      }
     }
   }
   lock.unlock();
@@ -1096,9 +1025,8 @@ void IOWorker::QueueCheck() {
     }
     //////////////////////////////
 
-    // Only the dropped chunks fail. (index_buffer_info_ holds the chunks already in the write buffer: clearing
-    // it here meant those were written but never reported.)
     CallbackWirteStatusIWTAW(session_id_, false, frameinfos);
+    index_buffer_info_.Clear();
   }
 }
 
@@ -1125,6 +1053,21 @@ void IOWorker::AdjustWriteBlockSize() {
 
     write_file_data_handle_->dio_buffer_size_ = dio_buffer_nomal_size;
   }
+}
+
+bool IOWorker::CloseSavedFile() {
+  write_file_data_handle_->buffer_pos = 0;
+
+  if (file_handle_ != InvalidHandle) {
+    if (!platform_file_.CloseFile(file_handle_)) {
+      printf("[ERROR] %s Failed to close a file. (path: %s)\n", __FUNCTION__, write_file_name_.c_str());
+      file_handle_ = InvalidHandle;
+      return false;
+    }
+    file_handle_ = InvalidHandle;
+    return true;
+  }
+  return true;
 }
 
 bool IOWorker::DoEncryption(std::shared_ptr<ArchiveChunkBuffer> media_datas) {
@@ -1177,7 +1120,7 @@ void IOWorker::Flush(FlushType flush_type) {
   else
     flush_datas->archive_type = kArchiveTypeFlush;
   flush_datas->queued_time = std::chrono::steady_clock::now();
-  media_buffers.push_back(flush_datas);
+  media_buffers.push(flush_datas);
 }
 
 void IOWorker::ProcessFlush(ArchiveType archive_type) {
@@ -1215,14 +1158,10 @@ std::tuple<bool, int> IOWorker::GetSaveStatus() {
 }
 
 std::shared_ptr<ArchiveChunkBuffer> IOWorker::GetMemoryFrames(int64_t timestamp) {
-  if (timestamp < 0)
-    return nullptr;
-  const unsigned long long time = static_cast<unsigned long long>(timestamp);
   std::unique_lock<std::mutex> lock(mmy_buf_mtx_);
   for (auto data : memory_buffer_frames) {
     if (auto gop_buffers = std::dynamic_pointer_cast<ArchiveChunkBuffer>(data)) {
-      // Its first and last frame included: the time of the I-frame, or of a one-frame chunk, was never found.
-      if (gop_buffers->GetChunkBeginTime() <= time && time <= gop_buffers->GetChunkEndTime()) {
+      if (gop_buffers->GetChunkEndTime() > timestamp && gop_buffers->GetChunkBeginTime() < timestamp) {
         BLAZE_LOG_INFO("[ArchiveL] IOWorker::GetMemoryFrames 1 : timestamp[{}], BeginTime[{}], EndTime[{}]", timestamp, gop_buffers->GetChunkBeginTime(),
                     gop_buffers->GetChunkEndTime());
         return gop_buffers;
@@ -1265,7 +1204,7 @@ void IOWorker::CreateDeviceInfoFile() {
     std::replace(safe_ip_address.begin(), safe_ip_address.end(), '.', '-');
   }
   
-  std::filesystem::path channel_dir = save_driver_ / SavePath() / channel_uuid_;
+  std::filesystem::path channel_dir = save_driver_ / save_path_ / channel_uuid_;
   std::string deviceinfo_filename = "_M_" + safe_mac_address + "_I_" + safe_ip_address + "_C_" + std::to_string(channel_index_.value()) + ".deviceinfo";
   std::filesystem::path deviceinfo_path = channel_dir / deviceinfo_filename;
 

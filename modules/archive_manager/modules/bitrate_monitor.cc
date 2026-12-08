@@ -36,12 +36,10 @@ BitrateMonitor::BitrateMonitor() : totalBytes_(0) {
 BitrateMonitor::BitrateMonitor(std::chrono::seconds interval) : interval_(interval), totalBytes_(0) {}
 
 void BitrateMonitor::SetInterval(std::chrono::seconds interval) {
-  std::lock_guard<std::mutex> lock(mtx_);
   interval_ = interval;
 }
 
 void BitrateMonitor::AddData(uint64_t bytes) {
-  std::lock_guard<std::mutex> lock(mtx_);
   auto now = std::chrono::steady_clock::now();
   dataPoints_.emplace_back(now, bytes);
   totalBytes_ += bytes;
@@ -54,7 +52,6 @@ void BitrateMonitor::AddData(uint64_t bytes) {
 }
 
 int BitrateMonitor::GetBitrate() const {
-  std::lock_guard<std::mutex> lock(mtx_);
   if (dataPoints_.empty()) {
     return 0.0;
   }

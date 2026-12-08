@@ -52,8 +52,7 @@ class ARCHIVE_MANAGER_API ReaderObject {
   std::ifstream& GetFileHandle() { return file_handle_; }
   unsigned long long GetCurrentPositionTime() { return read_frame_position_msec_; }
   unsigned long long GetChunkEndTime();
-  // Start time (epoch ms, from the file name) of the file opened from the file list.
-  unsigned long long GetOpenedFileTime() { return opened_file_timestamp_; }
+  unsigned int GetOpenedFileTime() { return opened_file_timestamp_; }
   std::string GetSessionid() { return session_id_; }
 
   bool isOpen() const;
@@ -62,9 +61,6 @@ class ARCHIVE_MANAGER_API ReaderObject {
   bool LoadDataByIndex(unsigned long long time_stamp_msec, ArchiveReadType archive_read_type);
   bool ParseMainHeader();
   void SetInfo(std::string session_id);
-  // `file_list` is sorted by time and was searched for `direction`: GetNextFile() takes files from it
-  // only for kArchiveReadNext and GetPrevFile() only for kArchiveReadPrev. Reading the other way
-  // returns nullopt, so the caller searches again from the current file.
   void SetFiles(std::shared_ptr<std::deque<Archive_FileInfo>> file_list, ArchiveReadType direction);
   std::optional<Archive_FileInfo> GetPrevFile();
   std::optional<Archive_FileInfo> GetNextFile();
@@ -83,7 +79,7 @@ class ARCHIVE_MANAGER_API ReaderObject {
   std::string cur_file_name_;
   uintmax_t cur_file_size_ = 0;
   std::string session_id_;
-  unsigned long long opened_file_timestamp_ = 0;  // epoch ms: 32 bits would truncate it
+  unsigned int opened_file_timestamp_ = 0;
   unsigned long long read_request_time_ = 0;
   unsigned long long read_frame_position_msec_ = 0;
 

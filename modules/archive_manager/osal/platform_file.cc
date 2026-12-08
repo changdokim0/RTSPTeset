@@ -56,14 +56,12 @@ FileHandle PlatformFile::FileDirectOpen(std::string file_name) {
       }
     }
     file_name_ = file_name;
-    // Creates a new file only, never opens an existing one: the recorder writes a file from its start, and
-    // with OPEN_ALWAYS / O_CREAT an existing recording of the same name was overwritten.
 #ifdef _WIN32
     std::wstring wcs2 = std::wstring().assign(file_name.begin(), file_name.end());
     HANDLE hFile = CreateFileW(wcs2.c_str(),
                               GENERIC_WRITE | GENERIC_READ,  //GENERIC_WRITE GENERIC_READ
                               FILE_SHARE_READ , NULL,
-                              CREATE_NEW,
+                              OPEN_ALWAYS,  //OPEN_EXISTING, CREATE_ALWAYS
                               FILE_FLAG_NO_BUFFERING, NULL);
 
     if (hFile == INVALID_HANDLE_VALUE) {
@@ -73,7 +71,7 @@ FileHandle PlatformFile::FileDirectOpen(std::string file_name) {
     }
     return hFile;
 #else
-    int fd = open(file_name.c_str(), O_RDWR | O_CREAT | O_EXCL | O_DIRECT, 0644);
+    int fd = open(file_name.c_str(), O_RDWR | O_CREAT | O_DIRECT, 0644);
     if (fd == -1) {
       BLAZE_LOG_ERROR("Failed to open file[{}], error code[{}]", file_name.c_str(), strerror(errno));
       return InvalidHandle;
@@ -191,13 +189,11 @@ long long PlatformFile::GetDatFilePosition(FileHandle& file_handle) {
   long long newPosition = 0;
   try {
 #ifdef _WIN32
-    // 64-bit position (SetFilePointer without its high part fails past 4 GiB).
-    LARGE_INTEGER distance{}, position{};
-    if (!SetFilePointerEx(file_handle, distance, &position, FILE_CURRENT)) {
+    newPosition = SetFilePointer(file_handle, 0, NULL, FILE_CURRENT);
+    if (newPosition == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
       BLAZE_LOG_ERROR("Fail GetDatFilePosition file[{}], error code[{}]", file_name_.c_str(), GetLastError());
       return -1;
     }
-    newPosition = position.QuadPart;
 #else
     newPosition = lseek(file_handle, 0, SEEK_CUR);
     if (newPosition == (off_t)-1) {
@@ -216,15 +212,12 @@ bool PlatformFile::SetDatFilePosition(FileHandle& file_handle, long long offset)
   std::lock_guard<std::mutex> lock(file_mtx_);
   try {
 #ifdef _WIN32
-    // 64-bit offset: SetFilePointer took it as a 32-bit LONG, so past 2 GiB the index flush could not
-    // seek back, and the data that followed was written over the start of the file.
-    LARGE_INTEGER distance{};
-    distance.QuadPart = offset;
-    if (!SetFilePointerEx(file_handle, distance, nullptr, FILE_BEGIN)) {
+    long long newPosition = SetFilePointer(file_handle, offset, NULL, FILE_BEGIN);
+    if (newPosition == INVALID_SET_FILE_POINTER && GetLastError() != NO_ERROR) {
       BLAZE_LOG_ERROR("Fail SetDatFilePosition file[{}], error msg[{}]", file_name_.c_str(), GetLastError());
       return false;
-    }
-    return true;
+    }else
+      return true;
 #else
     off_t newPosition = lseek(file_handle, offset, SEEK_SET);
     if (newPosition == (off_t)-1) {

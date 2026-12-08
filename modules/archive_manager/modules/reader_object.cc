@@ -57,13 +57,10 @@ bool ReaderObject::FileOpen(std::string file_name) {
   if (file_handle_.is_open())
     file_handle_.close();
 
-  file_handle_.clear();  // a failed read on the previous file must not leave the stream in a fail state
   file_handle_.open(file_name, std::ios::binary);
   if (file_handle_.is_open()) {
     cur_file_name_ = file_name;
-    std::error_code ec;  // the file can disappear in between (deleted for space): no exception
-    const auto size = std::filesystem::file_size(file_name, ec);
-    cur_file_size_ = ec ? 0 : size;
+    cur_file_size_ = std::filesystem::file_size(file_name);
     BLAZE_LOG_INFO("[ArchiveL]########### Read File Open [{}]", file_name.c_str());
     return true;
   } else {
@@ -251,7 +248,6 @@ std::optional<std::vector<std::shared_ptr<StreamBuffer>>> ReaderObject::GetNextD
 }
 
 
-
 std::optional<Archive_FileInfo> ReaderObject::GetPrevFile() {
   if (file_list_ == nullptr || file_list_->size() <= 0)
     return std::nullopt;
@@ -292,6 +288,5 @@ bool ReaderObject::IsInGOP(const PnxMediaTime& time) {
 }
 
 void ReaderObject::ClearFileList() {
-  if (file_list_)
-    file_list_->clear();
+  file_list_->clear();
 }

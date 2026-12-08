@@ -153,15 +153,12 @@ std::shared_ptr<ArchiveChunkBuffer> ReaderStreamChunk::GetStreamChunk(unsigned l
     }
   }
 
-  // The data after the last frame returned (its metadata / audio) belongs to that frame: return it
-  // with the frame. It used to be skipped, and the next GetNextData starts at the next frame, so it
-  // was lost. (Only kArchiveChunkReadTarget stops before such data.)
   while (data_index_ < datas_.size()) {
     auto data = datas_[data_index_];
     if (data->archive_type == kArchiveTypeFrameVideo)
       break;
-    archive_gov_buffer->PushQueue(data);
-    data_index_++;
+    else 
+      data_index_++;    
   }
 
   BLAZE_LOG_INFO("GetStreamChunk index [{}], request time[{}],  request select_time[{}]", data_index_, cut_timestamp, select_time);
@@ -193,20 +190,19 @@ std::shared_ptr<ArchiveChunkBuffer> ReaderStreamChunk::GetStreamGop(unsigned lon
     }
 
     archive_gov_buffer->PushQueue(data);
-    if (GovReadType == kArchiveChunkReadTarget && data->timestamp_msec >= cut_timestamp &&
+    if (GovReadType == kArchiveChunkReadTarget && data->timestamp_msec >= cut_timestamp &&  
       data->archive_type == kArchiveTypeFrameVideo) {
       select_time = data->timestamp_msec;
       break;
     }
   }
 
-  // See GetStreamChunk: return the data that belongs to the last frame instead of skipping it.
   while (data_index_ < datas_.size()) {
     auto data = datas_[data_index_];
     if (data->archive_type == kArchiveTypeFrameVideo)
       break;
-    archive_gov_buffer->PushQueue(data);
-    data_index_++;
+    else
+      data_index_++;    
   }
 
   BLAZE_LOG_INFO("GetStreamGop index [{}], request time[{}],  request select_time[{}]", data_index_, cut_timestamp, select_time);

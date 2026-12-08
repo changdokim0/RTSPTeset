@@ -37,7 +37,6 @@
 #include <functional>
 #include <optional>
 #include <queue>
-#include <deque>
 #include <mutex>
 #include <random>
 #include <shared_mutex>
@@ -70,7 +69,7 @@ class IOWorker {
   std::string GetStreamID() { return stream_id_; }
   SessionID GetSessionID() { return session_id_; }
   std::string GetChannelUUID() { return channel_uuid_; }
-  void SetDataEncryption(EncryptionType encrytion_type) { encrytion_type_ = encrytion_type; }  // atomic: read by the pushing thread
+  void SetDataEncryption(EncryptionType encrytion_type) { encrytion_type_ = encrytion_type; }
   void SetChannelMetadata(std::optional<int> channel_index, std::optional<std::string> mac_address, std::optional<std::string> ip_address) {
     std::lock_guard<std::mutex> lock(mtx_channel_metadata_);
     channel_index_ = channel_index;
@@ -115,7 +114,7 @@ class IOWorker {
   bool change_file_ = false;
   std::shared_ptr<DataFileHandle> write_file_data_handle_;
   FileWriteIndexer write_file_indexer_handle;
-  std::atomic<EncryptionType> encrytion_type_{kEncryptionNone};
+  EncryptionType encrytion_type_ = kEncryptionNone;
   StreamCryptor stream_crytor_;
 
   int dio_buffer_nomal_size = g_dio_buffer_size_;
@@ -125,10 +124,8 @@ class IOWorker {
   ArchiveObjectBuffer index_block_info_;             // Structure information of block info
   FileWriteIndexInfo index_buffer_info_;             // Pass failure time stamp information
   std::shared_ptr<char*> cur_index_data_ = nullptr;  // When all index data is used, then write
-  std::filesystem::path save_path_;  // set by ArchiveManager::SetSavePath while the drive's thread reads it: see SavePath()
-  mutable std::mutex mtx_save_path_;
-  std::filesystem::path SavePath() const;
-  std::deque<std::shared_ptr<BaseBuffer>> media_buffers;  // a deque: QueueCheck puts a dropped flush marker back in front
+  std::filesystem::path save_path_;
+  std::queue<std::shared_ptr<BaseBuffer>> media_buffers;
 
   FileHandle file_handle_ = InvalidHandle;
   std::string write_file_name_;
@@ -156,7 +153,7 @@ class IOWorker {
   bool InitBuffer();
   bool WriteRaidAlignmentPadding();
   bool WriteRemain(FileHandle hFile, int remain_size, bool file_close = false);
-  bool FireBuffer();
+  void FireBuffer();
   bool WriteDisk(FileHandle file_handle, char* buffer, int write_size);
   bool WriteFlushMemory(FileHandle handle);
   bool UpdateFileNameByCondition(FileHandle file_handle, unsigned long long timestamp);
@@ -170,6 +167,7 @@ class IOWorker {
   void WriteDiskFail();
   bool HandleTimestampRollback(unsigned long long timestamp);
   void CheckBufferSize(int remain_size);
+  bool CloseSavedFile();
   bool DoEncryption(std::shared_ptr<ArchiveChunkBuffer> media_datas);
 
   bool DeleteEmptyFolders(const std::string& folderPath);

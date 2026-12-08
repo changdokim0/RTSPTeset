@@ -31,7 +31,6 @@
 #include <deque>
 #include <chrono>
 #include <cstdint>
-#include <mutex>
 
 class BitrateMonitor {
  public:
@@ -42,8 +41,6 @@ class BitrateMonitor {
   int GetBitrate() const;
 
  private:
-  // AddData runs on the drive's thread, GetBitrate on the caller's (ArchiveManager::GetSaveStatus).
-  mutable std::mutex mtx_;
   std::chrono::seconds interval_;
   std::deque<std::pair<std::chrono::time_point<std::chrono::steady_clock>, uint64_t>> dataPoints_;
   uint64_t totalBytes_;

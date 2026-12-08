@@ -52,20 +52,9 @@ ArchiveWorker::~ArchiveWorker() {
  }
 }
 
-void ArchiveWorker::Notify() {
-  {
-    std::lock_guard<std::mutex> lock(cv_mtx_);
-    ++notify_epoch_;
-  }
-  cv_.notify_all();
-}
-
 void ArchiveWorker::Shutdown() {
-  {
-    std::lock_guard<std::mutex> lock(cv_mtx_);  // see Notify
-    run_thread_ = false;
-    ++notify_epoch_;
-  }
+  run_thread_ = false;
+  ++notify_epoch_;
   cv_.notify_all();
 
   std::vector<std::thread*> threads_to_join;
@@ -112,10 +101,6 @@ bool ArchiveWorker::RemoveIOWorker(std::string stream_id) {
 void ArchiveWorker::PushStream(std::string stream_id, std::shared_ptr<IOWorker> io_worker) {
   std::unique_lock<std::shared_mutex> lock(mtx_ioworkers_);
   BLAZE_LOG_INFO("[ArchiveL] PushStream : {}", stream_id);
-  // The callback was bound to the ArchiveWorker that created the IOWorker. After a move to this drive
-  // it must report here: DeleteDevice destroys the old worker (use after free).
-  io_worker->callback_write_status_iwtaw_ =
-      std::bind(&ArchiveWorker::CallbackWirteStatusIWTAW, this, std::placeholders::_1, std::placeholders::_2, std::placeholders::_3);
   io_workers_[stream_id] = io_worker;
 }
 
@@ -161,8 +146,9 @@ bool ArchiveWorker::DeleteStream(SessionID session_id) {
   }
   
   // Notify worker threads after releasing locks
-  Notify();
-
+  ++notify_epoch_;
+  cv_.notify_all();
+  
   return true;
 }
 
@@ -179,12 +165,14 @@ bool ArchiveWorker::Flush(SessionID session_id, FlushType flush_type) {
       return false;
     }
   }
-  Notify();
+  ++notify_epoch_;
+  cv_.notify_all();
   return true;
 }
 
 void ArchiveWorker::WakeWorker() {
-  Notify();
+  ++notify_epoch_;
+  cv_.notify_all();
 }
 
 bool ArchiveWorker::SetDataEncryption(SessionID session_id,  EncryptionType encrytion_type) {
@@ -312,7 +300,8 @@ void ArchiveWorker::RunWorkThread() {
           work_threads_.pop_back();
           size_t reduced_threads = work_threads_.size();
           lock.unlock();
-          Notify();  // wake the removed thread even when it is already waiting
+          ++notify_epoch_;  // wake the removed thread even when it is already waiting
+          cv_.notify_all();
           thread_to_remove->join();
           delete thread_to_remove;
           BLAZE_LOG_INFO("[ArchiveL] worker[{}] Stopped thread {} (total workers: {}, total threads: {})", driver_.string(), current_threads, worker_count, reduced_threads);
@@ -339,7 +328,8 @@ bool ArchiveWorker::PushVideoChunkBuffer(SessionID session_id, std::string save_
 
     ret = io_workers_[stream_id]->PushVideoChunkBuffer(save_driver, media_datas);
   }
-  Notify();
+  ++notify_epoch_;
+  cv_.notify_all();
 
   return ret;
 }
