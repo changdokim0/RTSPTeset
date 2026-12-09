@@ -24,14 +24,9 @@ struct ArchiveSettings {
   bool hw_decode = true;
 };
 
-enum class RtspUrlMode { Numbered = 0, UuidList = 1 };
+enum class RtspUrlMode { Numbered = 0, Blaze = 1 };
 
-// Default URL list of each mode.
 inline constexpr const char* kNumberedUrlExample = "rtsp://127.0.0.1:{port}/device/{device}/profile/primary";
-inline constexpr const char* kUuidUrlExample = "rtsp://{user}:{password}@55.101.66.163:8000/{chUUID}/primary";
-inline const char* RtspUrlExample(RtspUrlMode mode) {
-  return mode == RtspUrlMode::UuidList ? kUuidUrlExample : kNumberedUrlExample;
-}
 
 struct RtspSettings {
   RtspUrlMode url_mode = RtspUrlMode::Numbered;
@@ -42,9 +37,12 @@ struct RtspSettings {
   bool port_step = false;
   int device_start = 150;
   bool device_step = true;
-  // UUID list
-  std::string uuid_urls = kUuidUrlExample;
+  // Blaze test
+  std::string blaze_server;
   std::string uuids;
+  bool blaze_primary = true;
+  bool blaze_secondary = false;
+  bool blaze_ignore_cert = true;
   // Common
   int timeout_sec = 5;
   std::string user = "admin";
@@ -60,10 +58,6 @@ struct RtspSettings {
   int max_concurrent_connects = 32;
   bool reconnect = false;
   int reconnect_delay_ms = 3000;
-
-  // URL list of the selected mode.
-  std::string& ActiveUrls() { return url_mode == RtspUrlMode::UuidList ? uuid_urls : urls; }
-  const std::string& ActiveUrls() const { return url_mode == RtspUrlMode::UuidList ? uuid_urls : urls; }
 };
 
 struct Settings {

@@ -12,6 +12,7 @@
 #include "tester/live_player.h"
 #include "tester/rtsp_load_test.h"
 #include "tester/rtsp_session_builder.h"
+#include "tester/time_util.h"
 
 using namespace tester;
 
@@ -77,43 +78,74 @@ TEST(RtspSessions, NumberedValidatesPortRange) {
   EXPECT_NE(ValidateRtspSettings(s), "");
 }
 
-TEST(RtspSessions, UuidListWithCredentials) {
+TEST(RtspSessions, BlazeLiveAndPlaybackUrls) {
   RtspSettings s;
-  s.url_mode = RtspUrlMode::UuidList;
-  s.uuid_urls = "rtsp://{user}:{password}@55.101.66.163:8000/{chUUID}/primary\nrtsp://{user}:{password}@55.101.66.163:8000/{chUUID}/secondary";
+  s.url_mode = RtspUrlMode::Blaze;
+  s.blaze_server = "55.101.66.163:8000";
+  s.blaze_secondary = true;
   s.uuids = "a8801fb1-e1b9-4c65-9f62-60566fd5fd80\nB8801FB1-E1B9-4C65-9F62-60566FD5FD81\n";
   s.user = "admin";
+  s.transport = static_cast<int>(RtspTransport::Multicast);
   ASSERT_EQ(ValidateRtspSettings(s), "");
   auto v = BuildSessions(s, "pw");
   ASSERT_EQ(v.size(), 4u);
+  EXPECT_EQ(v[0].transport, RtspTransport::Tcp);
   EXPECT_EQ(v[0].url, "rtsp://admin:pw@55.101.66.163:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
   EXPECT_EQ(v[0].display_url, "rtsp://admin:***@55.101.66.163:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
   EXPECT_EQ(v[3].url, "rtsp://admin:pw@55.101.66.163:8000/B8801FB1-E1B9-4C65-9F62-60566FD5FD81/secondary");
   EXPECT_EQ(v[1].label, "a8801fb1 / secondary");
-  auto bare = BuildSessions(s, "");
-  EXPECT_EQ(bare[0].url, "rtsp://55.101.66.163:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
+  EXPECT_FALSE(v[0].playback.enabled);
+  EXPECT_EQ(BuildSessions(s, "")[0].url, "rtsp://55.101.66.163:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
+
+  s.playback = true;
+  s.playback_start = "2026-12-09 01:00:00Z";
+  s.playback_scale = "2.0";
+  ASSERT_EQ(ValidateRtspSettings(s), "");
+  v = BuildSessions(s, "pw");
+  ASSERT_EQ(v.size(), 4u);
+  EXPECT_EQ(v[0].url, "rtsp://admin:pw@55.101.66.163:8000/playback/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
+  EXPECT_EQ(v[3].url, "rtsp://admin:pw@55.101.66.163:8000/playback/B8801FB1-E1B9-4C65-9F62-60566FD5FD81/secondary");
+  EXPECT_TRUE(v[0].playback.enabled);
+  EXPECT_EQ(v[0].playback.start_ms, ParseTime("2026-12-09 01:00:00Z"));
+  EXPECT_FLOAT_EQ(v[0].playback.scale, 2.0f);
 }
 
-TEST(RtspSessions, UuidListNeedsPlaceholderAndUuids) {
+TEST(RtspSessions, BlazeServerTextForms) {
   RtspSettings s;
-  s.url_mode = RtspUrlMode::UuidList;
-  s.uuid_urls = "rtsp://55.101.66.163:8000/{chUUID}/primary";
+  s.url_mode = RtspUrlMode::Blaze;
+  s.uuids = "a8801fb1-e1b9-4c65-9f62-60566fd5fd80";
+  s.blaze_server = " https://10.0.0.5:8443/api/v1 ";
+  EXPECT_EQ(BuildSessions(s, "")[0].url, "rtsp://10.0.0.5:8443/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
+  s.blaze_server = "blaze.local";
+  EXPECT_EQ(BuildSessions(s, "")[0].url, "rtsp://blaze.local:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
+}
+
+TEST(RtspSessions, BlazeNeedsServerProfileAndChannels) {
+  RtspSettings s;
+  s.url_mode = RtspUrlMode::Blaze;
+  EXPECT_NE(ValidateRtspSettings(s), "");
+  s.blaze_server = "10.0.0.5:8000";
   EXPECT_NE(ValidateRtspSettings(s), "");
   s.uuids = "a8801fb1-e1b9-4c65-9f62-60566fd5fd80";
   EXPECT_EQ(ValidateRtspSettings(s), "");
-  s.uuid_urls = "rtsp://55.101.66.163:8000/fixed/primary";
+  s.blaze_primary = false;
   EXPECT_NE(ValidateRtspSettings(s), "");
+  EXPECT_TRUE(BuildSessions(s, "").empty());
+  s.blaze_primary = true;
+  s.blaze_server = "10.0.0.5:99999";
+  EXPECT_NE(ValidateRtspSettings(s), "");
+  EXPECT_TRUE(BuildSessions(s, "").empty());
 }
 
-TEST(RtspSessions, EachModeUsesItsOwnUrlList) {
-  // Defaults: the two modes show different URL lists.
+TEST(RtspSessions, EachModeUsesItsOwnSettings) {
   RtspSettings s;
   s.device_start = 706;
   s.uuids = "a8801fb1-e1b9-4c65-9f62-60566fd5fd80";
+  s.blaze_server = "55.101.66.163:8000";
   s.url_mode = RtspUrlMode::Numbered;
   ASSERT_EQ(ValidateRtspSettings(s), "");
   EXPECT_EQ(BuildSessions(s, "")[0].url, "rtsp://127.0.0.1:30000/device/706/profile/primary");
-  s.url_mode = RtspUrlMode::UuidList;
+  s.url_mode = RtspUrlMode::Blaze;
   ASSERT_EQ(ValidateRtspSettings(s), "");
   EXPECT_EQ(BuildSessions(s, "")[0].url, "rtsp://55.101.66.163:8000/a8801fb1-e1b9-4c65-9f62-60566fd5fd80/primary");
   s.user = "test";
@@ -158,28 +190,6 @@ TEST(RtspSessions, ParseUuidsFromCsv) {
   EXPECT_EQ(v[1], "b8801fb1-e1b9-4c65-9f62-60566fd5fd81");
   EXPECT_EQ(v[2], "c8801fb1-e1b9-4c65-9f62-60566fd5fd82");
   EXPECT_EQ(v[3], "d8801fb1-e1b9-4c65-9f62-60566fd5fd83");
-}
-
-TEST(RtspSessions, ParseLogChannelUuids) {
-  const std::string log =
-      "[info] (1) [device_requester.cc:539] KeepAlive uuid[00000000-0000-4000-8000-000000000001] status[Ok]\r\n\r\n"
-      "[info] (1) [rtsp_session.cc:57] Create Rtsp Session ID:[00000000-0000-4000-8000-000000000002]\r\n"
-      "[info] (1) [rtsp_session.cc:354] [RTSP REQUEST][ID:00000000-0000-4000-8000-000000000003]\r\n"
-      "[info] (1) [media_application.cc:3560] SEND CHANNEL MOTION EVENT ========= ch[11111111-0000-4000-8000-00000000000a] motion[END]\r\n"
-      "[info] (1) [device_service_sunapi.cc:11517] GetWiseAIEventsCapabilities, Channel ID : 22222222-0000-4000-8000-00000000000b\r\n"
-      "[info] (1) [rtsp_stream.cc:210] Rtsp Client Open. Channel UUID: 33333333-0000-4000-8000-00000000000C Profile: primary\r\n"
-      "[error] (1) [live_source_server_time.cc:97] Calibrate Error. Channel[44444444-0000-4000-8000-00000000000d] Profile[primary]\r\n"
-      "{\"channelId\":\"55555555-0000-4000-8000-00000000000e\"}\n"
-      "[info] (1) [media_application.cc:3560] ch[11111111-0000-4000-8000-00000000000A] motion[START]\n"
-      "[info] (1) search[66666666-0000-4000-8000-00000000000f]\n"
-      "[info] (1) ch[77777777-0000-4000-8000-0000000000001]\n";
-  EXPECT_EQ(ParseLogChannelUuids(log), (std::vector<std::string>{
-                                           "11111111-0000-4000-8000-00000000000a",
-                                           "22222222-0000-4000-8000-00000000000b",
-                                           "33333333-0000-4000-8000-00000000000C",
-                                           "44444444-0000-4000-8000-00000000000d",
-                                           "55555555-0000-4000-8000-00000000000e",
-                                       }));
 }
 
 TEST(RtspSessions, MaxCountLimitsBuild) {

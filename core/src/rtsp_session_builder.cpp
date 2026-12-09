@@ -5,10 +5,10 @@
 #include <algorithm>
 #include <cctype>
 #include <map>
-#include <set>
 #include <sstream>
 #include <string_view>
 
+#include "tester/blaze_api.h"
 #include "tester/time_util.h"
 
 namespace tester {
@@ -37,34 +37,24 @@ bool IsUuid(std::string_view s) {
   return true;
 }
 
-bool FollowsChannelWord(std::string_view before) {
-  if (const size_t nl = before.find_last_of("\r\n"); nl != std::string_view::npos)
-    before.remove_prefix(nl + 1);
-  std::string p(before.substr(before.size() > 32 ? before.size() - 32 : 0));
-  std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-  auto trim_end = [&p](const char* set) {
-    const size_t e = p.find_last_not_of(set);
-    p.resize(e == std::string::npos ? 0 : e + 1);
-  };
-  auto ends_with = [&p](std::string_view w) { return p.size() >= w.size() && std::string_view(p).substr(p.size() - w.size()) == w; };
-  trim_end(" \t:=[(\"'");
-  for (std::string_view tag : {"uuid", "id"})
-    if (ends_with(tag)) {
-      p.resize(p.size() - tag.size());
-      break;
-    }
-  trim_end(" \t:=[(\"'_");
-  for (std::string_view word : {"channel", "ch"})
-    if (ends_with(word)) {
-      const size_t at = p.size() - word.size();
-      return at == 0 || !std::isalnum(static_cast<unsigned char>(p[at - 1]));
-    }
-  return false;
-}
-
 std::string LastSegment(const std::string& url) {
   const std::string path = url.substr(0, url.find('?'));
   return path.substr(path.find_last_of('/') + 1);
+}
+
+std::vector<std::string> BlazeUrls(const RtspSettings& s) {
+  const auto server = ParseBlazeServer(s.blaze_server);
+  if (!server)
+    return {};
+  std::vector<std::string> out;
+  for (const auto& [enabled, profile] : {std::pair{s.blaze_primary, "primary"}, std::pair{s.blaze_secondary, "secondary"}})
+    if (enabled)
+      out.push_back("rtsp://{user}:{password}@" + server->HostPort() + (s.playback ? "/playback/" : "/") + "{chUUID}/" + profile);
+  return out;
+}
+
+std::vector<std::string> SessionUrls(const RtspSettings& s) {
+  return s.url_mode == RtspUrlMode::Blaze ? BlazeUrls(s) : ParseUrlLines(s.urls);
 }
 
 float ParseScale(const std::string& text) {
@@ -80,7 +70,7 @@ float ParseScale(const std::string& text) {
 void ApplyCommon(const RtspSettings& s, RtspSessionConfig& c) {
   c.display_url = MaskCredentials(c.url);
   c.timeout_sec = s.timeout_sec;
-  c.transport = static_cast<RtspTransport>(std::clamp(s.transport, 0, 2));
+  c.transport = s.url_mode == RtspUrlMode::Blaze ? RtspTransport::Tcp : static_cast<RtspTransport>(std::clamp(s.transport, 0, 2));
   c.playback.enabled = s.playback;
   if (s.playback) {
     c.playback.start_ms = ParseTime(s.playback_start).value_or(0);
@@ -120,16 +110,17 @@ bool SavePasswordToEnv(const std::string& env_name, const std::string& password)
 }
 
 std::string ValidateRtspSettings(const RtspSettings& s) {
-  const std::vector<std::string> urls = ParseUrlLines(s.ActiveUrls());
-  if (urls.empty())
-    return "enter at least one URL";
-  if (s.url_mode == RtspUrlMode::UuidList) {
+  if (s.url_mode == RtspUrlMode::Blaze) {
+    if (!ParseBlazeServer(s.blaze_server))
+      return "enter the Blaze server as host:port";
+    if (!s.blaze_primary && !s.blaze_secondary)
+      return "select at least one profile";
     if (ParseUuids(s.uuids).empty())
-      return "no channel UUIDs";
-    for (const auto& url : urls)
-      if (url.find("{chUUID}") == std::string::npos)
-        return "URL has no {chUUID}: " + MaskCredentials(url);
+      return "select at least one channel";
   } else {
+    const std::vector<std::string> urls = ParseUrlLines(s.urls);
+    if (urls.empty())
+      return "enter at least one URL";
     if (s.channel_count < 1)
       return "channel count must be at least 1";
     const int last_port = s.port_start + (s.port_step ? s.channel_count - 1 : 0);
@@ -195,29 +186,10 @@ std::vector<std::string> ParseUuids(const std::string& text) {
   return out;
 }
 
-std::vector<std::string> ParseLogChannelUuids(const std::string& text) {
-  auto is_id_char = [](char c) { return c == '-' || std::isxdigit(static_cast<unsigned char>(c)); };
-  std::vector<std::string> out;
-  std::set<std::string> seen;
-  for (size_t i = 0; i + 36 <= text.size(); ++i) {
-    if (text[i + 8] != '-' || (i > 0 && is_id_char(text[i - 1])) || (i + 36 < text.size() && is_id_char(text[i + 36])))
-      continue;
-    const std::string_view id(text.data() + i, 36);
-    if (!IsUuid(id) || !FollowsChannelWord(std::string_view(text.data(), i).substr(i > 64 ? i - 64 : 0)))
-      continue;
-    std::string key(id);
-    std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    if (seen.insert(key).second)
-      out.emplace_back(id);
-    i += 35;
-  }
-  return out;
-}
-
 std::vector<RtspSessionConfig> BuildSessions(const RtspSettings& s, const std::string& password, size_t max_count) {
-  const std::vector<std::string> urls = ParseUrlLines(s.ActiveUrls());
+  const std::vector<std::string> urls = SessionUrls(s);
   std::vector<std::map<std::string, std::string>> channels;
-  if (s.url_mode == RtspUrlMode::UuidList) {
+  if (s.url_mode == RtspUrlMode::Blaze) {
     for (const auto& uuid : ParseUuids(s.uuids))
       channels.push_back({{"chUUID", uuid}, {"label", uuid.substr(0, 8)}});
   } else {

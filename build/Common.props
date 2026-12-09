@@ -23,7 +23,7 @@
            copied as-is (the extra "#define ARCHIVE_MANAGER_API" line is no longer needed). -->
       <PreprocessorDefinitions>NOMINMAX;BLAZE_LOGGER_EXPORTS;ARCHIVE_MANAGER_EXPORTS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <!-- build\compat: stand-ins for upstream headers that are not part of this repo (see build\compat\README.md). -->
-      <AdditionalIncludeDirectories>$(RepoRoot)core\include;$(RepoRoot)build\compat;$(RepoRoot)modules\archive_manager\includes;$(RepoRoot)modules\archive_manager\modules\includes;$(RepoRoot)modules\archive_manager\osal\includes;$(RepoRoot)modules\blaze_logger;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>$(RepoRoot)core\include;$(RepoRoot)build\compat;$(RepoRoot)modules\archive_manager\includes;$(RepoRoot)modules\archive_manager\modules\includes;$(RepoRoot)modules\archive_manager\osal\includes;$(RepoRoot)modules\blaze_logger;$(RepoRoot)include;$(RepoRoot)include\ffmpeg;$(RepoRoot)RTSP\Common;$(RepoRoot)RTSP\RTSPClient\RTSP;$(RepoRoot)RTSP\Sock;$(RepoRoot)RTSP\OS_Common;$(RepoRoot)RTSP\RTSPClient\RTP;$(RepoRoot)RTSP\RTSPClient\RTCP;$(RepoRoot)RTSP\Util;$(RepoRoot)third_party\nlohmann_json\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
     <Link>
       <AdditionalLibraryDirectories>$(RepoRoot)lib\$(Configuration);$(RepoRoot)lib\$(Configuration)\openssl;$(RepoRoot)lib\$(Configuration)\ffmpeg;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>

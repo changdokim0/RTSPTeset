@@ -27,9 +27,12 @@ TEST(Settings, RoundTrip) {
   a.archive.profile = 2;
   a.archive.gap_threshold_ms = 2500;
   a.archive.hw_decode = false;
-  a.rtsp.url_mode = RtspUrlMode::UuidList;
+  a.rtsp.url_mode = RtspUrlMode::Blaze;
   a.rtsp.urls = "rtsp://10.1.2.3:{port}/device/{device}/profile/primary";
-  a.rtsp.uuid_urls = "rtsp://10.1.2.3:8000/{chUUID}/primary\nrtsp://10.1.2.3:8000/{chUUID}/secondary";
+  a.rtsp.blaze_server = "10.1.2.3:8000";
+  a.rtsp.blaze_primary = false;
+  a.rtsp.blaze_secondary = true;
+  a.rtsp.blaze_ignore_cert = false;
   a.rtsp.channel_count = 64;
   a.rtsp.port_start = 8554;
   a.rtsp.port_step = true;
@@ -47,9 +50,12 @@ TEST(Settings, RoundTrip) {
   EXPECT_EQ(b.archive.profile, 2);
   EXPECT_EQ(b.archive.gap_threshold_ms, 2500u);
   EXPECT_FALSE(b.archive.hw_decode);
-  EXPECT_EQ(b.rtsp.url_mode, RtspUrlMode::UuidList);
+  EXPECT_EQ(b.rtsp.url_mode, RtspUrlMode::Blaze);
   EXPECT_EQ(b.rtsp.urls, a.rtsp.urls);
-  EXPECT_EQ(b.rtsp.uuid_urls, a.rtsp.uuid_urls);
+  EXPECT_EQ(b.rtsp.blaze_server, "10.1.2.3:8000");
+  EXPECT_FALSE(b.rtsp.blaze_primary);
+  EXPECT_TRUE(b.rtsp.blaze_secondary);
+  EXPECT_FALSE(b.rtsp.blaze_ignore_cert);
   EXPECT_EQ(b.rtsp.channel_count, 64);
   EXPECT_EQ(b.rtsp.port_start, 8554);
   EXPECT_TRUE(b.rtsp.port_step);
@@ -64,7 +70,10 @@ TEST(Settings, MissingFileKeepsDefaults) {
   EXPECT_FALSE(s.Load(std::filesystem::temp_directory_path() / L"does_not_exist_rtsp_tester.ini"));
   EXPECT_EQ(s.rtsp.port_start, 30000);
   EXPECT_EQ(s.rtsp.urls, kNumberedUrlExample);
-  EXPECT_EQ(s.rtsp.uuid_urls, kUuidUrlExample);
+  EXPECT_EQ(s.rtsp.blaze_server, "");
+  EXPECT_TRUE(s.rtsp.blaze_primary);
+  EXPECT_FALSE(s.rtsp.blaze_secondary);
+  EXPECT_TRUE(s.rtsp.blaze_ignore_cert);
 }
 
 TEST(Settings, EnvVarName) {
@@ -86,16 +95,18 @@ TEST(Settings, PasswordInTheEnvVarFieldIsNotKept) {
   std::filesystem::remove(path);
 }
 
-TEST(Settings, OldSharedUuidUrlListMovesToUuidMode) {
-  // Before each mode had its own list, a {chUUID} URL was saved under "urls".
-  auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_old_urls.ini";
+TEST(Settings, OldUuidUrlListGivesTheBlazeServer) {
+  auto path = std::filesystem::temp_directory_path() / L"rtsp_tester_settings_old_uuid_urls.ini";
   std::filesystem::remove(path);
-  ASSERT_TRUE(WritePrivateProfileStringW(L"rtsp", L"urls", L"rtsp://{user}:{password}@10.1.2.3:8000/{chUUID}/primary",
+  ASSERT_TRUE(WritePrivateProfileStringW(L"rtsp", L"uuid_urls", L"rtsp://{user}:{password}@10.1.2.3:8000/{chUUID}/primary",
                                          path.wstring().c_str()));
   Settings s;
   ASSERT_TRUE(s.Load(path));
-  EXPECT_EQ(s.rtsp.urls, kNumberedUrlExample);
-  EXPECT_EQ(s.rtsp.uuid_urls, "rtsp://{user}:{password}@10.1.2.3:8000/{chUUID}/primary");
+  EXPECT_EQ(s.rtsp.blaze_server, "10.1.2.3:8000");
+  ASSERT_TRUE(s.Save(path));
+  wchar_t buf[64] = {};
+  GetPrivateProfileStringW(L"rtsp", L"uuid_urls", L"gone", buf, 64, path.wstring().c_str());
+  EXPECT_STREQ(buf, L"gone");
   std::filesystem::remove(path);
 }
 

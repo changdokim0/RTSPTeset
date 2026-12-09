@@ -11,8 +11,6 @@
 #include "widgets/ui_util.h"
 
 namespace {
-const wchar_t kCsvFilter[] = L"CSV (*.csv;*.txt)\0*.csv;*.txt\0All files (*.*)\0*.*\0";
-const wchar_t kLogFilter[] = L"Log (*.log;*.txt)\0*.log;*.txt\0All files (*.*)\0*.*\0";
 const wchar_t kCsvSaveFilter[] = L"CSV (*.csv)\0*.csv\0All files (*.*)\0*.*\0";
 constexpr auto kRefresh = std::chrono::milliseconds(250);
 
@@ -96,6 +94,36 @@ void RtspPanel::Draw(AppContext& ctx) {
   ImGui::End();
 }
 
+void RtspPanel::DrawCredentials(tester::RtspSettings& s) {
+  const bool password_set = !tester::ReadPasswordFromEnv(s.password_env).empty();
+  ImGui::SetNextItemWidth(120);
+  ImGui::InputText("User", &s.user);
+  ImGui::SameLine();
+  ImGui::SetNextItemWidth(160);
+  ImGui::InputTextWithHint("Password", password_set ? "saved - type to replace" : "not set", &password_input_,
+                           ImGuiInputTextFlags_Password);
+  if (ImGui::IsItemDeactivatedAfterEdit())
+    SavePassword(s);
+  ImGui::SameLine();
+  if (password_set) {
+    ImGui::TextColored(ui::ColorOk(), "(saved)");
+    ImGui::SameLine();
+    if (ImGui::SmallButton("Clear##password"))
+      tester::SavePasswordToEnv(s.password_env, "");
+  } else {
+    ImGui::TextColored(ui::ColorDim(), "({user}:{password}@ is removed from URLs)");
+  }
+  ImGui::SetNextItemWidth(220);
+  ImGui::InputText("Stored in user env var", &s.password_env);
+  if (!tester::IsEnvVarName(s.password_env)) {
+    ImGui::SameLine();
+    ImGui::TextColored(ui::ColorError(), "(not a variable name)");
+  }
+  ui::HelpMarker("The password is saved as this user environment variable (HKCU\\Environment, like setx),\n"
+                 "never in settings.ini, and is not shown on screen. setx RTSP_TESTER_PASSWORD <password>\n"
+                 "also works. Use a different variable per server to switch between passwords.");
+}
+
 void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
   auto& s = ctx.settings.rtsp;
   ui::DisabledScope d(locked);
@@ -104,24 +132,19 @@ void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
     int url_mode = static_cast<int>(s.url_mode);
     ImGui::RadioButton("Numbered", &url_mode, 0);
     ImGui::SameLine();
-    ImGui::RadioButton("UUID list", &url_mode, 1);
+    ImGui::RadioButton("Blaze test", &url_mode, 1);
     s.url_mode = static_cast<tester::RtspUrlMode>(url_mode);
-    const bool numbered = s.url_mode == tester::RtspUrlMode::Numbered;
 
-    // Each mode keeps its own URL list.
-    std::string& urls = s.ActiveUrls();
-    ImGui::TextUnformatted("URLs (one per line)");
-    ui::HelpMarker(numbered ? "Placeholders: {port} {device} {index} {user} {password}\n"
-                              "e.g. rtsp://127.0.0.1:{port}/device/{device}/profile/primary"
-                            : "Placeholders: {chUUID} {index} {user} {password}\n"
-                              "e.g. rtsp://{user}:{password}@55.101.66.163:8000/{chUUID}/primary\n"
-                              "{user}:{password}@ is dropped while the password env var is not set.");
-    ImGui::SameLine();
-    if (ImGui::SmallButton("Use example"))
-      urls = tester::RtspUrlExample(s.url_mode);
-    ImGui::InputTextMultiline(numbered ? "##urls" : "##uuid_urls", &urls, ImVec2(-1, ImGui::GetTextLineHeight() * 4));
-
-    if (numbered) {
+    size_t channels = 0;
+    size_t streams = 0;
+    if (s.url_mode == tester::RtspUrlMode::Numbered) {
+      ImGui::TextUnformatted("URLs (one per line)");
+      ui::HelpMarker("Placeholders: {port} {device} {index} {user} {password}\n"
+                     "e.g. rtsp://127.0.0.1:{port}/device/{device}/profile/primary");
+      ImGui::SameLine();
+      if (ImGui::SmallButton("Use example"))
+        s.urls = tester::kNumberedUrlExample;
+      ImGui::InputTextMultiline("##urls", &s.urls, ImVec2(-1, ImGui::GetTextLineHeight() * 4));
       ImGui::SetNextItemWidth(90);
       ImGui::InputInt("Channels", &s.channel_count, 0);
       s.channel_count = std::clamp(s.channel_count, 1, 4096);
@@ -135,80 +158,39 @@ void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
       ImGui::InputInt("{device} start", &s.device_start, 0);
       ImGui::SameLine();
       ImGui::Checkbox("+1 per channel##device", &s.device_step);
+      channels = static_cast<size_t>(s.channel_count);
+      streams = tester::ParseUrlLines(s.urls).size();
+      ImGui::TextDisabled("%zu channel(s) x %zu URL(s) = %zu session(s)", channels, streams, channels * streams);
     } else {
-      auto load = [&](const wchar_t* filter, std::vector<std::string> (*parse)(const std::string&)) {
-        const std::string p = ui::OpenFileDialog(filter, "");
-        if (p.empty())
-          return;
-        std::ifstream in(std::filesystem::path(tester::Utf8ToWide(p)), std::ios::binary);
-        if (!in) {
-          message_ = "cannot open: " + p;
-          message_ok_ = false;
-          return;
-        }
-        std::ostringstream text;
-        text << in.rdbuf();
-        const auto uuids = parse(text.str());
-        if (uuids.empty()) {
-          message_ = "no channel UUIDs in " + p;
-          message_ok_ = false;
-          return;
-        }
-        std::string list;
-        for (const auto& u : uuids)
-          list += u + "\n";
-        s.uuids = list;
-        message_ = "loaded " + std::to_string(uuids.size()) + " UUID(s) from " + p;
-        message_ok_ = true;
-      };
-      ImGui::TextUnformatted("Channel UUIDs (one per line)");
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Load CSV..."))
-        load(kCsvFilter, tester::ParseUuids);
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Load Blaze log..."))
-        load(kLogFilter, tester::ParseLogChannelUuids);
-      ImGui::InputTextMultiline("##uuids", &s.uuids, ImVec2(-1, ImGui::GetTextLineHeight() * 6));
+      blaze_.DrawServer(s);
+      DrawCredentials(s);
+      if (blaze_.DrawLogin()) {
+        SavePassword(s);
+        blaze_.Login(s);
+      }
+      blaze_.DrawChannels(s);
+      channels = tester::ParseUuids(s.uuids).size();
+      streams = (s.blaze_primary ? 1 : 0) + (s.blaze_secondary ? 1 : 0);
+      ImGui::TextDisabled("%zu camera(s) x %zu profile(s) = %zu session(s)", channels, streams, channels * streams);
     }
-
-    const size_t lines = tester::ParseUrlLines(urls).size();
-    const size_t channels = numbered ? static_cast<size_t>(s.channel_count) : tester::ParseUuids(s.uuids).size();
-    ImGui::TextDisabled("%zu channel(s) x %zu URL(s) = %zu session(s)", channels, lines, channels * lines);
-    const bool password_set = !tester::ReadPasswordFromEnv(s.password_env).empty();
     for (const auto& c : tester::BuildSessions(s, tester::ReadPasswordFromEnv(s.password_env), 3))
       ImGui::TextDisabled("  %s", c.display_url.c_str());
-    ImGui::SetNextItemWidth(120);
-    ImGui::InputText("User", &s.user);
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(160);
-    ImGui::InputTextWithHint("Password", password_set ? "saved - type to replace" : "not set", &password_input_,
-                             ImGuiInputTextFlags_Password);
-    if (ImGui::IsItemDeactivatedAfterEdit())
-      SavePassword(s);
-    ImGui::SameLine();
-    if (password_set) {
-      ImGui::TextColored(ui::ColorOk(), "(saved)");
-      ImGui::SameLine();
-      if (ImGui::SmallButton("Clear##password"))
-        tester::SavePasswordToEnv(s.password_env, "");
-    } else {
-      ImGui::TextColored(ui::ColorDim(), "({user}:{password}@ is removed from URLs)");
-    }
-    ImGui::SetNextItemWidth(220);
-    ImGui::InputText("Stored in user env var", &s.password_env);
-    if (!tester::IsEnvVarName(s.password_env)) {
-      ImGui::SameLine();
-      ImGui::TextColored(ui::ColorError(), "(not a variable name)");
-    }
-    ui::HelpMarker("The password is saved as this user environment variable (HKCU\\Environment, like setx),\n"
-                   "never in settings.ini, and is not shown on screen. setx RTSP_TESTER_PASSWORD <password>\n"
-                   "also works. Use a different variable per server to switch between passwords.");
+    if (s.url_mode == tester::RtspUrlMode::Numbered)
+      DrawCredentials(s);
   }
 
   if (ImGui::CollapsingHeader("Stream", ImGuiTreeNodeFlags_DefaultOpen)) {
     const char* transports[] = {"UDP", "TCP (interleaved)", "Multicast"};
     ImGui::SetNextItemWidth(160);
-    ImGui::Combo("Transport", &s.transport, transports, 3);
+    if (s.url_mode == tester::RtspUrlMode::Blaze) {
+      int tcp = static_cast<int>(tester::RtspTransport::Tcp);
+      ui::DisabledScope blaze_tcp(true);
+      ImGui::Combo("Transport", &tcp, transports, 3);
+    } else {
+      ImGui::Combo("Transport", &s.transport, transports, 3);
+    }
+    if (s.url_mode == tester::RtspUrlMode::Blaze)
+      ui::HelpMarker("Blaze accepts only TCP (interleaved); its RTSP server rejects UDP and multicast SETUP.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(80);
     ImGui::InputInt("Timeout (s)", &s.timeout_sec, 0);
@@ -219,7 +201,8 @@ void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
     ImGui::SameLine();
     ImGui::RadioButton("Playback", &pb, 1);
     s.playback = pb == 1;
-    ui::HelpMarker("Playback sends PLAY with 'Require: onvif-replay' and 'Range: clock=<start>-[<end>]' (UTC).");
+    ui::HelpMarker("Playback sends PLAY with 'Require: onvif-replay' and 'Range: clock=<start>-[<end>]' (UTC).\n"
+                   "Blaze test uses the rtsp://server/playback/<uuid>/<profile> path.");
     if (s.playback) {
       ui::TimeInput("Start", s.playback_start, 220.0f);
       ImGui::SameLine();
@@ -228,8 +211,11 @@ void RtspPanel::DrawSettings(AppContext& ctx, bool locked) {
       ui::TimeInput("End", s.playback_end, 220.0f);
       ImGui::SetNextItemWidth(80);
       ImGui::InputText("Scale", &s.playback_scale);
-      ui::HelpMarker("Playback speed. The RTSP library always adds 'Scale: 1.000' to the playback range,\n"
-                     "so a scale other than 1 may be sent twice; check the server's behaviour.");
+      ui::HelpMarker("Playback speed. A scale other than 1 is sent as the first Scale header, before the\n"
+                     "'Scale: 1.000' the RTSP library always adds; Blaze uses the first one.");
+      if (s.url_mode == tester::RtspUrlMode::Blaze)
+        if (auto picked = blaze_.DrawTimeline(s))
+          s.playback_start = tester::FormatLocal(*picked);
     }
   }
 

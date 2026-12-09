@@ -6,9 +6,10 @@
 
 #include "app_context.h"
 #include "async_task.h"
+#include "panels/blaze_test_view.h"
 #include "tester/rtsp_load_test.h"
 
-// RTSP load test: N sessions (numbered URLs or channel UUID list), live or playback, paced connects,
+// RTSP load test: N sessions (numbered URLs or Blaze channels), live or playback, paced connects,
 // optional reconnect; live per-session statistics, aggregate graphs and CSV export.
 class RtspPanel : public Panel {
  public:
@@ -20,6 +21,7 @@ class RtspPanel : public Panel {
  private:
   void Start(AppContext& ctx);
   void DrawSettings(AppContext& ctx, bool locked);
+  void DrawCredentials(tester::RtspSettings& s);
   void DrawRunBar(AppContext& ctx, bool running, bool stopping);
   void DrawSummary();
   void DrawTable();
@@ -28,6 +30,7 @@ class RtspPanel : public Panel {
   void SavePassword(const tester::RtspSettings& s);  // password_input_ -> user env var, then cleared
 
   std::shared_ptr<tester::RtspLoadTest> test_;
+  BlazeTestView blaze_;
   std::string password_input_;  // typed password until saved; never stored in settings.ini
   AsyncTask<bool> stop_task_;  // Stop() joins threads - keep the UI responsive
   std::string message_;

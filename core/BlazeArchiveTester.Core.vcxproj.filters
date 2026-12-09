@@ -5,6 +5,9 @@
     <Filter Include="Archive">
       <UniqueIdentifier>{E9E2BB61-3D89-7E11-8155-A02BF0EB18CA}</UniqueIdentifier>
     </Filter>
+    <Filter Include="Blaze">
+      <UniqueIdentifier>{8EE82D42-8C2B-672E-9781-93FA80C9E454}</UniqueIdentifier>
+    </Filter>
     <Filter Include="Decode">
       <UniqueIdentifier>{E044A0A7-0128-95D4-22CB-1789ECFDBB9D}</UniqueIdentifier>
     </Filter>
@@ -57,6 +60,15 @@
     </ClCompile>
     <ClCompile Include="src\archive_records.cpp">
       <Filter>Archive</Filter>
+    </ClCompile>
+    <ClCompile Include="src\blaze_api.cpp">
+      <Filter>Blaze</Filter>
+    </ClCompile>
+    <ClCompile Include="src\http_client.cpp">
+      <Filter>Blaze</Filter>
+    </ClCompile>
+    <ClCompile Include="src\recording_timeline.cpp">
+      <Filter>Blaze</Filter>
     </ClCompile>
     <ClCompile Include="src\ffmpeg_common.cpp">
       <Filter>Decode</Filter>
@@ -188,6 +200,15 @@
     </ClInclude>
     <ClInclude Include="include\tester\frame_record.h">
       <Filter>Archive</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\blaze_api.h">
+      <Filter>Blaze</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\http_client.h">
+      <Filter>Blaze</Filter>
+    </ClInclude>
+    <ClInclude Include="include\tester\recording_timeline.h">
+      <Filter>Blaze</Filter>
     </ClInclude>
     <ClInclude Include="include\tester\frame_decoder.h">
       <Filter>Decode</Filter>

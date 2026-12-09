@@ -12,11 +12,11 @@
 
 namespace tester {
 
-// Placeholders: numbered {port} {device}, UUID list {chUUID}, both {index} {user} {password}.
+// Placeholders: numbered {port} {device}, both modes {index} {user} {password}.
+// Blaze test builds rtsp://server/{chUUID}/<profile> (or /playback/...) for each selected channel.
 // When `password` is empty the "user:password@" part is removed from the URL.
 std::vector<std::string> ParseUrlLines(const std::string& text);
 std::vector<std::string> ParseUuids(const std::string& text);
-std::vector<std::string> ParseLogChannelUuids(const std::string& text);
 std::vector<RtspSessionConfig> BuildSessions(const RtspSettings& s, const std::string& password, size_t max_count = SIZE_MAX);
 
 // Empty when the settings can be started; otherwise what is wrong (e.g. playback start time).

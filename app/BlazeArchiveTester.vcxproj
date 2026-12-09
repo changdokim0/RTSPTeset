@@ -59,6 +59,7 @@
     <ClInclude Include="src\resource.h" />
     <ClInclude Include="src\panels\archive_file_panel.h" />
     <ClInclude Include="src\panels\archive_reader_panel.h" />
+    <ClInclude Include="src\panels\blaze_test_view.h" />
     <ClInclude Include="src\panels\log_panel.h" />
     <ClInclude Include="src\panels\rtsp_panel.h" />
     <ClInclude Include="src\widgets\analysis_view.h" />
@@ -67,12 +68,14 @@
     <ClInclude Include="src\widgets\live_view.h" />
     <ClInclude Include="src\widgets\playback_view.h" />
     <ClInclude Include="src\widgets\record_table.h" />
+    <ClInclude Include="src\widgets\timeline_bar.h" />
     <ClInclude Include="src\widgets\ui_util.h" />
     <ClCompile Include="src\main.cpp" />
     <ClCompile Include="src\app.cpp" />
     <ClCompile Include="src\gpu_texture.cpp" />
     <ClCompile Include="src\panels\archive_file_panel.cpp" />
     <ClCompile Include="src\panels\archive_reader_panel.cpp" />
+    <ClCompile Include="src\panels\blaze_test_view.cpp" />
     <ClCompile Include="src\panels\log_panel.cpp" />
     <ClCompile Include="src\panels\rtsp_panel.cpp" />
     <ClCompile Include="src\widgets\analysis_view.cpp" />
@@ -81,6 +84,7 @@
     <ClCompile Include="src\widgets\live_view.cpp" />
     <ClCompile Include="src\widgets\playback_view.cpp" />
     <ClCompile Include="src\widgets\record_table.cpp" />
+    <ClCompile Include="src\widgets\timeline_bar.cpp" />
     <ClCompile Include="src\widgets\ui_util.cpp" />
   </ItemGroup>
   <ItemGroup Label="Dear ImGui">

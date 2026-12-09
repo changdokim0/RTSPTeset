@@ -54,8 +54,10 @@
     <ClCompile Include="archive_fixture.cpp" />
     <ClCompile Include="test_archive_data.cpp" />
     <ClCompile Include="test_archive_module.cpp" />
+    <ClCompile Include="test_blaze_api.cpp" />
     <ClCompile Include="test_hex_util.cpp" />
     <ClCompile Include="test_player.cpp" />
+    <ClCompile Include="test_recording_timeline.cpp" />
     <ClCompile Include="test_rtsp_probe.cpp" />
     <ClCompile Include="test_rtsp_url.cpp" />
     <ClCompile Include="test_settings.cpp" />

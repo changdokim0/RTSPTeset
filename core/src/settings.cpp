@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <sstream>
 
+#include "tester/blaze_api.h"
 #include "tester/time_util.h"
 
 namespace tester {
@@ -123,13 +124,13 @@ bool Settings::Load(const std::filesystem::path& path) {
   const int url_mode = static_cast<int>(ini.GetInt(L"rtsp", L"url_mode", static_cast<int>(d.rtsp.url_mode)));
   rtsp.url_mode = (url_mode >= 0 && url_mode <= 1) ? static_cast<RtspUrlMode>(url_mode) : d.rtsp.url_mode;
   rtsp.urls = DecodeLines(ini.Get(L"rtsp", L"urls", EncodeLines(d.rtsp.urls)));
-  rtsp.uuid_urls = DecodeLines(ini.Get(L"rtsp", L"uuid_urls", EncodeLines(d.rtsp.uuid_urls)));
-  if (rtsp.urls.find("{chUUID}") != std::string::npos) {
-    // Older settings kept one URL list for both modes: a {chUUID} list belongs to UUID list mode.
-    if (rtsp.uuid_urls == d.rtsp.uuid_urls)
-      rtsp.uuid_urls = rtsp.urls;
-    rtsp.urls = d.rtsp.urls;
-  }
+  rtsp.blaze_server = ini.Get(L"rtsp", L"blaze_server", d.rtsp.blaze_server);
+  if (rtsp.blaze_server.empty())
+    if (auto server = ParseBlazeServer(DecodeLines(ini.Get(L"rtsp", L"uuid_urls", ""))))
+      rtsp.blaze_server = server->HostPort();
+  rtsp.blaze_primary = ini.GetInt(L"rtsp", L"blaze_primary", d.rtsp.blaze_primary) != 0;
+  rtsp.blaze_secondary = ini.GetInt(L"rtsp", L"blaze_secondary", d.rtsp.blaze_secondary) != 0;
+  rtsp.blaze_ignore_cert = ini.GetInt(L"rtsp", L"blaze_ignore_cert", d.rtsp.blaze_ignore_cert) != 0;
   rtsp.channel_count = static_cast<int>(ini.GetInt(L"rtsp", L"channel_count", d.rtsp.channel_count));
   rtsp.port_start = static_cast<int>(ini.GetInt(L"rtsp", L"port_start", d.rtsp.port_start));
   rtsp.port_step = ini.GetInt(L"rtsp", L"port_step", d.rtsp.port_step) != 0;
@@ -171,11 +172,14 @@ bool Settings::Save(const std::filesystem::path& path) const {
   ok &= ini.SetInt(L"archive", L"hw_decode", archive.hw_decode ? 1 : 0);
 
   for (const wchar_t* key : {L"url_template", L"server_ip", L"server_port", L"device_uuid", L"device_id_by_index", L"session_count",
-                             L"begin_index", L"profile_mode", L"csv_path", L"csv_url_template"})
+                             L"begin_index", L"profile_mode", L"csv_path", L"csv_url_template", L"uuid_urls"})
     ini.Remove(L"rtsp", key);
   ok &= ini.SetInt(L"rtsp", L"url_mode", static_cast<int>(rtsp.url_mode));
   ok &= ini.Set(L"rtsp", L"urls", EncodeLines(rtsp.urls));
-  ok &= ini.Set(L"rtsp", L"uuid_urls", EncodeLines(rtsp.uuid_urls));
+  ok &= ini.Set(L"rtsp", L"blaze_server", rtsp.blaze_server);
+  ok &= ini.SetInt(L"rtsp", L"blaze_primary", rtsp.blaze_primary ? 1 : 0);
+  ok &= ini.SetInt(L"rtsp", L"blaze_secondary", rtsp.blaze_secondary ? 1 : 0);
+  ok &= ini.SetInt(L"rtsp", L"blaze_ignore_cert", rtsp.blaze_ignore_cert ? 1 : 0);
   ok &= ini.SetInt(L"rtsp", L"channel_count", rtsp.channel_count);
   ok &= ini.SetInt(L"rtsp", L"port_start", rtsp.port_start);
   ok &= ini.SetInt(L"rtsp", L"port_step", rtsp.port_step ? 1 : 0);

@@ -37,6 +37,9 @@
     <ClCompile Include="src\panels\archive_reader_panel.cpp">
       <Filter>Panels</Filter>
     </ClCompile>
+    <ClCompile Include="src\panels\blaze_test_view.cpp">
+      <Filter>Panels</Filter>
+    </ClCompile>
     <ClCompile Include="src\panels\log_panel.cpp">
       <Filter>Panels</Filter>
     </ClCompile>
@@ -82,6 +85,9 @@
     <ClCompile Include="src\widgets\record_table.cpp">
       <Filter>Widgets</Filter>
     </ClCompile>
+    <ClCompile Include="src\widgets\timeline_bar.cpp">
+      <Filter>Widgets</Filter>
+    </ClCompile>
     <ClCompile Include="src\widgets\ui_util.cpp">
       <Filter>Widgets</Filter>
     </ClCompile>
@@ -103,6 +109,9 @@
       <Filter>Panels</Filter>
     </ClInclude>
     <ClInclude Include="src\panels\archive_reader_panel.h">
+      <Filter>Panels</Filter>
+    </ClInclude>
+    <ClInclude Include="src\panels\blaze_test_view.h">
       <Filter>Panels</Filter>
     </ClInclude>
     <ClInclude Include="src\panels\log_panel.h">
@@ -130,6 +139,9 @@
       <Filter>Widgets</Filter>
     </ClInclude>
     <ClInclude Include="src\widgets\record_table.h">
+      <Filter>Widgets</Filter>
+    </ClInclude>
+    <ClInclude Include="src\widgets\timeline_bar.h">
       <Filter>Widgets</Filter>
     </ClInclude>
     <ClInclude Include="src\widgets\ui_util.h">
